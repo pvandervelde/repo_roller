@@ -107,8 +107,10 @@ The CLI resolves the requester login in this order:
 3. The fixed value `reporoller-cli`
 
 An empty or whitespace-only `GITHUB_ACTOR` is ignored. The value must be a valid GitHub
-login: 1 to 39 letters, digits or single hyphens, not starting or ending with a hyphen,
-optionally followed by `[bot]` (for example `octocat` or `dependabot[bot]`). An invalid
+login: 1 to 39 letters, digits, hyphens or underscores, not starting or ending with a hyphen
+or underscore and with no two hyphens or underscores next to each other, optionally
+followed by `[bot]` (for example `octocat`, `alice_acme` for an Enterprise Managed User, or
+`dependabot[bot]`). An invalid
 value (including an empty `--requested-by`) makes the command fail with an
 invalid-arguments error before any repository is created. The error does not echo the
 rejected value.

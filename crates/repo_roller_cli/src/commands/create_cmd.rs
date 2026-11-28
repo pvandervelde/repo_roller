@@ -254,7 +254,7 @@ pub(crate) fn resolve_requested_by(
     };
     RepositoryRequester::new(candidate).map_err(|e| {
         Error::InvalidArguments(format!(
-            "Invalid requester login from {source}: {e}. Expected a GitHub login (1-39 letters, digits or single hyphens, optionally ending in [bot])"
+            "Invalid requester login from {source}: {e}. Expected a GitHub login (1-39 letters, digits, single hyphens or underscores, optionally ending in [bot])"
         ))
     })?;
     Ok(candidate.to_string())

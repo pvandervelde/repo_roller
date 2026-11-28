@@ -42,8 +42,11 @@ trailers or name/e-mail delimiters.
    local commit (GitHub creates the fork), so no in-repository record exists for forks; this is a
    documented limitation. Fork attribution remains in RepoRoller logs and events.
 4. A new branded type `RepositoryRequester` in `repo_roller_core::requester` (enum
-   `User { login, id: Option<u64> }` / `Unknown`) validates the identity against GitHub login syntax (ASCII alphanumerics and single
-   hyphens, 1-39 characters, optional `[bot]` suffix). It is a strict whitelist, so newlines, `<`,
+   `User { login, id: Option<u64> }` / `Unknown`) validates the identity against GitHub login syntax (ASCII alphanumerics, hyphens and
+   underscores, 1-39 characters, optional `[bot]` suffix). Hyphens and underscores must be
+   internal and never adjacent to each other or themselves (no leading/trailing `-` or `_`, no
+   `--`, `__`, `-_`, `_-`); underscores admit GitHub Enterprise Managed User logins such as
+   `alice_acme` (`<handle>_<shortcode>`, 39 characters in total). It is a strict whitelist, so newlines, `<`,
    `>`, spaces and control characters can never reach the commit message.
 5. The login and, when known, the numeric GitHub user ID are recorded; the e-mail is always a
    derived GitHub noreply address, never a real one. When the numeric ID is available the address
@@ -79,8 +82,9 @@ trailers or name/e-mail delimiters.
 - Forbids: requester-supplied names/e-mails in signatures; free-form identity strings in commits.
 - Trade-offs: forks have no in-repo record; CLI attribution is self-asserted and has no numeric ID;
   loginless API principals are recorded as `reporoller-api`; repository admins can still rewrite
-  history. Underscore (Enterprise Managed User) logins are still rejected and recorded as
-  `unknown`.
+  history. Enterprise Managed User logins (`alice_acme`) are accepted; the underscore rules
+  are slightly stricter than GitHub's, so an unusual login that GitHub allows but the rules
+  reject is recorded as `unknown`.
 - Template files cannot forge the record: commit metadata is produced by RepoRoller after template
   processing.
 

@@ -630,7 +630,7 @@ Add to this whenever a reusable component becomes "the standard way".
   Location: `repo_roller_core/src/requester.rs`
   Use when: Recording or displaying who asked for a repository; never build trailer
   text from a raw login string
-  Notes: `new(login)` is strict (GitHub login whitelist, optional `[bot]`) and returns
+  Notes: `new(login)` is strict (GitHub login whitelist `[A-Za-z0-9_-]` incl. EMU underscores, optional `[bot]`) and returns
   `ValidationError` without echoing the value; `with_github_id(login, id)` also records
   the numeric GitHub user ID (0 = absent); `from_actor_login` / `from_actor(login, id)`
   are lenient (invalid becomes `Unknown` with a warning). `login()`, `github_id()`,

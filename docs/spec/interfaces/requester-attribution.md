@@ -42,7 +42,9 @@ impl RepositoryCreationRequest {
 
 - No trimming: surrounding whitespace is invalid.
 - Optional suffix `[bot]` (exact, lowercase) permitted once, at the end.
-- Remaining part: 1-39 characters of `[A-Za-z0-9-]`, not starting or ending with `-`, no `--`.
+- Remaining part: 1-39 characters of `[A-Za-z0-9_-]`, not starting or ending with `-` or `_`,
+  and containing none of `--`, `__`, `-_`, `_-`. Underscores admit Enterprise Managed User
+  logins such as `alice_acme`.
 - Errors: `ValidationError::EmptyField`, `TooLong`, `InvalidFormat`. The error message must never
   echo the raw value.
 

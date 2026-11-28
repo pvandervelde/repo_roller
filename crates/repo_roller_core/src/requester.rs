@@ -56,8 +56,9 @@ impl RepositoryRequester {
     /// Strictly validates `login` against GitHub login syntax.
     ///
     /// Accepts an optional trailing lowercase `[bot]` suffix, preceded by 1-39
-    /// characters from `[A-Za-z0-9-]` that neither start nor end with `-` and
-    /// contain no `--`. Input is not trimmed.
+    /// characters from `[A-Za-z0-9_-]` that neither start nor end with `-` or `_`
+    /// and contain no `--`, `__`, `-_` or `_-`. Underscores allow GitHub
+    /// Enterprise Managed User logins such as `alice_acme`. Input is not trimmed.
     ///
     /// # Errors
     ///
@@ -74,6 +75,8 @@ impl RepositoryRequester {
     ///
     /// assert!(RepositoryRequester::new("alice").is_ok());
     /// assert!(RepositoryRequester::new("dependabot[bot]").is_ok());
+    /// assert!(RepositoryRequester::new("alice_acme").is_ok());
+    /// assert!(RepositoryRequester::new("a__b").is_err());
     /// assert!(RepositoryRequester::new("a b").is_err());
     /// ```
     pub fn new(login: &str) -> Result<Self, ValidationError> {
@@ -205,14 +208,17 @@ fn base_syntax_violation(base: &str) -> Option<&'static str> {
     if base.is_empty() {
         return Some("login must not be empty before the [bot] suffix");
     }
-    if !base.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Some("login may only contain ASCII letters, digits and hyphens");
+    if !base
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Some("login may only contain ASCII letters, digits, hyphens and underscores");
     }
-    if base.starts_with('-') || base.ends_with('-') {
-        return Some("login must not start or end with a hyphen");
+    if base.starts_with(['-', '_']) || base.ends_with(['-', '_']) {
+        return Some("login must not start or end with a hyphen or underscore");
     }
-    if base.contains("--") {
-        return Some("login must not contain consecutive hyphens");
+    if ["--", "__", "-_", "_-"].iter().any(|p| base.contains(p)) {
+        return Some("login must not contain consecutive hyphens or underscores");
     }
     None
 }

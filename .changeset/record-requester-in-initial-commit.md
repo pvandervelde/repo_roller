@@ -27,7 +27,7 @@ CLI gains a `--requested-by <LOGIN>` flag.
   `with_github_id`, lenient `from_actor_login` and `from_actor`),
   `commit_message_with_attribution`, `RepositoryCreationRequest::requester()`, and the
   `RepositoryCreationRequest::actor_id` field (builder `.actor_id(u64)`). Logins are validated against the GitHub
-  login format, so values containing newlines or other trailer-injection characters can
+  login format (including Enterprise Managed User logins such as `alice_acme`), so values containing newlines or other trailer-injection characters can
   never reach the commit message; invalid values map to `unknown`.
 - CLI: `repo-roller create --requested-by <LOGIN>`. Precedence is the flag, then the
   `GITHUB_ACTOR` environment variable, then `reporoller-cli` (previously always
