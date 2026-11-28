@@ -48,6 +48,11 @@ pub(crate) struct Claims {
     /// ordinary user tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<String>,
+    /// Numeric GitHub user ID of the authenticated user, from the GitHub
+    /// `/user` response at token exchange. Absent for tokens issued without
+    /// it (older tokens, loginless principals); such tokens remain valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<u64>,
     /// Issued-at timestamp (seconds since UNIX epoch).
     pub iat: usize,
     /// Expiry timestamp (seconds since UNIX epoch).
@@ -63,8 +68,29 @@ pub(crate) struct Claims {
 /// # Errors
 ///
 /// Returns `AuthError` if JWT encoding fails (e.g. invalid secret).
+///
+/// Production code uses [`generate_backend_jwt_with_uid`]; this no-`uid` form
+/// is kept for tests (it produces the legacy token shape).
+#[cfg(test)]
 pub(crate) fn generate_backend_jwt(user_login: &str, secret: &str) -> Result<String, AuthError> {
-    sign_claims(Some(user_login), None, secret)
+    sign_claims(Some(user_login), None, None, secret)
+}
+
+/// Sign a new backend JWT for `user_login`, embedding the numeric GitHub user
+/// ID in the `uid` claim when known.
+///
+/// With `user_id = None` the result has the same shape as
+/// [`generate_backend_jwt`].
+///
+/// # Errors
+///
+/// Returns `AuthError` if JWT encoding fails (e.g. invalid secret).
+pub(crate) fn generate_backend_jwt_with_uid(
+    user_login: &str,
+    user_id: Option<u64>,
+    secret: &str,
+) -> Result<String, AuthError> {
+    sign_claims(Some(user_login), None, user_id, secret)
 }
 
 /// Issue a backend JWT for a principal with no resolvable login (for example a
@@ -82,11 +108,16 @@ pub(crate) fn generate_loginless_backend_jwt(
     principal_id: &str,
     secret: &str,
 ) -> Result<String, AuthError> {
-    sign_claims(None, Some(principal_id), secret)
+    sign_claims(None, Some(principal_id), None, secret)
 }
 
-/// Sign HS256 claims for `sub` and the optional `pid`.
-fn sign_claims(sub: Option<&str>, pid: Option<&str>, secret: &str) -> Result<String, AuthError> {
+/// Sign HS256 claims for `sub` and the optional `pid` and `uid`.
+fn sign_claims(
+    sub: Option<&str>,
+    pid: Option<&str>,
+    uid: Option<u64>,
+    secret: &str,
+) -> Result<String, AuthError> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -95,6 +126,7 @@ fn sign_claims(sub: Option<&str>, pid: Option<&str>, secret: &str) -> Result<Str
     let claims = Claims {
         sub: sub.map(str::to_string),
         pid: pid.map(str::to_string),
+        uid,
         iat: now as usize,
         exp: (now + JWT_EXPIRY_SECS) as usize,
     };
@@ -159,6 +191,9 @@ pub struct AuthContext {
     /// Stable opaque principal identifier from the validated JWT `pid` claim.
     /// `Some` only for loginless principals.
     pub principal_id: Option<String>,
+    /// Numeric GitHub user ID from the validated JWT `uid` claim, if present
+    /// and non-zero. `None` for tokens without it and for loginless principals.
+    pub user_id: Option<u64>,
 }
 
 /// Derive a stable opaque principal id from a GitHub token.
@@ -181,6 +216,7 @@ impl AuthContext {
         Self {
             user_login: None,
             principal_id: None,
+            user_id: None,
         }
     }
 }
@@ -237,10 +273,12 @@ pub async fn auth_middleware(
         (Some(pid), _) => AuthContext {
             user_login: None,
             principal_id: Some(pid),
+            user_id: None,
         },
         (None, Some(login)) => AuthContext {
             user_login: Some(login),
             principal_id: None,
+            user_id: claims.uid.filter(|id| *id != 0),
         },
         (None, None) => return Err(AuthError::MissingPrincipalIdentifier),
     };
@@ -297,16 +335,19 @@ pub(crate) async fn validate_github_token(
     Ok(())
 }
 
-/// Attempt to retrieve the GitHub login for the token bearer.
+/// Attempt to retrieve the GitHub login and numeric user ID for the token bearer.
 ///
 /// Calls `GET /user`.  Succeeds for PAT and OAuth tokens; fails silently for
 /// installation tokens (which are not scoped to a user).  Failure is
 /// non-fatal — the exchange endpoint then issues a loginless token that
 /// carries only a `pid` claim.
-pub(crate) async fn try_get_user_login(token: &str, base_url: Option<&str>) -> Option<String> {
+pub(crate) async fn try_get_user_identity(
+    token: &str,
+    base_url: Option<&str>,
+) -> Option<(String, u64)> {
     let octocrab = github_client::create_no_retry_client(token, base_url).ok()?;
     match octocrab.current().user().await {
-        Ok(user) => Some(user.login.clone()),
+        Ok(user) => Some((user.login.clone(), user.id.0)),
         Err(e) => {
             tracing::debug!(
                 "Could not resolve user login from token (expected for installation tokens): {}",

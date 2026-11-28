@@ -32,11 +32,22 @@ const FIELD: &str = "requester login";
 /// authenticated principal for the API; it is validated against GitHub login
 /// syntax so it can never inject extra commit message lines or e-mail parts.
 ///
+/// When the numeric GitHub user ID is known the trailer e-mail is the
+/// ID-qualified noreply form `<id>+<login>@users.noreply.github.com`, which is
+/// immune to login reuse; otherwise the plain `<login>@users.noreply.github.com`
+/// form is used. An ID of `0` is invalid and treated as absent.
+///
 /// Fork mode creates no commit, so no requester is recorded for forks.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RepositoryRequester {
-    /// A validated GitHub login (or `name[bot]`).
-    User(String),
+    /// A validated GitHub login (or `name[bot]`) and, if known, its numeric
+    /// GitHub user ID (never `Some(0)` when built through the constructors).
+    User {
+        /// The validated login.
+        login: String,
+        /// The numeric GitHub user ID, if known.
+        id: Option<u64>,
+    },
     /// Identity absent or failed validation.
     Unknown,
 }
@@ -77,7 +88,38 @@ impl RepositoryRequester {
         if let Some(reason) = base_syntax_violation(base) {
             return Err(ValidationError::invalid_format(FIELD, reason));
         }
-        Ok(Self::User(login.to_string()))
+        Ok(Self::User {
+            login: login.to_string(),
+            id: None,
+        })
+    }
+
+    /// Like [`RepositoryRequester::new`] but also records the numeric GitHub user ID.
+    ///
+    /// An `id` of `0` is invalid and treated as absent.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`RepositoryRequester::new`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_roller_core::RepositoryRequester;
+    ///
+    /// let requester = RepositoryRequester::with_github_id("alice", 583231).unwrap();
+    /// assert_eq!(
+    ///     requester.noreply_email().as_deref(),
+    ///     Some("583231+alice@users.noreply.github.com")
+    /// );
+    /// assert_eq!(RepositoryRequester::with_github_id("alice", 0).unwrap().github_id(), None);
+    /// ```
+    pub fn with_github_id(login: &str, id: u64) -> Result<Self, ValidationError> {
+        let mut requester = Self::new(login)?;
+        if let Self::User { id: slot, .. } = &mut requester {
+            *slot = (id != 0).then_some(id);
+        }
+        Ok(requester)
     }
 
     /// Lenient constructor: invalid input maps to [`RepositoryRequester::Unknown`].
@@ -96,7 +138,28 @@ impl RepositoryRequester {
     /// );
     /// ```
     pub fn from_actor_login(actor_login: &str) -> Self {
-        match Self::new(actor_login) {
+        Self::from_actor(actor_login, None)
+    }
+
+    /// Lenient constructor with an optional numeric GitHub user ID.
+    ///
+    /// Invalid logins map to [`RepositoryRequester::Unknown`] (warning logged,
+    /// raw value never logged). An `id` of `None` or `Some(0)` means unknown.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use repo_roller_core::RepositoryRequester;
+    ///
+    /// let requester = RepositoryRequester::from_actor("alice", Some(7));
+    /// assert_eq!(requester.github_id(), Some(7));
+    /// assert_eq!(
+    ///     RepositoryRequester::from_actor("bad\nvalue", Some(7)),
+    ///     RepositoryRequester::Unknown
+    /// );
+    /// ```
+    pub fn from_actor(actor_login: &str, actor_id: Option<u64>) -> Self {
+        match Self::with_github_id(actor_login, actor_id.unwrap_or(0)) {
             Ok(requester) => requester,
             Err(error) => {
                 tracing::warn!(
@@ -111,15 +174,29 @@ impl RepositoryRequester {
     /// The login, if known.
     pub fn login(&self) -> Option<&str> {
         match self {
-            Self::User(login) => Some(login),
+            Self::User { login, .. } => Some(login),
             Self::Unknown => None,
         }
     }
 
-    /// The derived GitHub noreply e-mail address (`<login>@users.noreply.github.com`), if known.
+    /// The numeric GitHub user ID, if known.
+    pub fn github_id(&self) -> Option<u64> {
+        match self {
+            Self::User { id, .. } => id.filter(|id| *id != 0),
+            Self::Unknown => None,
+        }
+    }
+
+    /// The derived GitHub noreply e-mail address, if the login is known.
+    ///
+    /// `<id>+<login>@users.noreply.github.com` when the numeric ID is known,
+    /// otherwise `<login>@users.noreply.github.com`.
     pub fn noreply_email(&self) -> Option<String> {
-        self.login()
-            .map(|login| format!("{login}@{NOREPLY_DOMAIN}"))
+        let login = self.login()?;
+        Some(match self.github_id() {
+            Some(id) => format!("{id}+{login}@{NOREPLY_DOMAIN}"),
+            None => format!("{login}@{NOREPLY_DOMAIN}"),
+        })
     }
 }
 
@@ -143,7 +220,7 @@ fn base_syntax_violation(base: &str) -> Option<&'static str> {
 impl std::fmt::Display for RepositoryRequester {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::User(login) => f.write_str(login),
+            Self::User { login, .. } => f.write_str(login),
             Self::Unknown => f.write_str("unknown"),
         }
     }
@@ -154,6 +231,11 @@ impl std::fmt::Display for RepositoryRequester {
 /// The message ends with a single newline. For an unknown requester the
 /// trailer is `Requested-by: unknown` (no e-mail part). The function is total
 /// and pure.
+///
+/// `subject` is sanitised so it cannot add lines or trailers: every control
+/// character (CR, LF, NUL, tab and other Unicode control characters) is replaced
+/// with a single space, nothing else is collapsed, and trailing whitespace is
+/// trimmed.
 ///
 /// # Examples
 ///
@@ -171,14 +253,25 @@ pub fn commit_message_with_attribution(subject: &str, requester: &RepositoryRequ
         (Some(login), Some(email)) => format!("{login} <{email}>"),
         _ => "unknown".to_string(),
     };
+    let subject = sanitize_subject(subject);
     format!("{subject}\n\nRequested-by: {requested_by}\nCreated-with: RepoRoller\n")
 }
 
+/// Replaces each control character with one space and trims trailing whitespace.
+fn sanitize_subject(subject: &str) -> String {
+    let replaced: String = subject
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    replaced.trim_end().to_string()
+}
+
 impl RepositoryCreationRequest {
-    /// Derives the requester from `actor_login`.
+    /// Derives the requester from `actor_login` and `actor_id`.
     ///
     /// An invalid or empty `actor_login` yields [`RepositoryRequester::Unknown`].
+    /// An `actor_id` of `None` or `0` selects the plain noreply e-mail form.
     pub fn requester(&self) -> RepositoryRequester {
-        RepositoryRequester::from_actor_login(&self.actor_login)
+        RepositoryRequester::from_actor(&self.actor_login, self.actor_id)
     }
 }

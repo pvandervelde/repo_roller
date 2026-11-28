@@ -463,7 +463,10 @@ fn from_actor_valid_login_with_id_maps_to_user_with_id() {
 
 #[test]
 fn from_actor_without_id_or_zero_id_maps_to_plain_user() {
-    assert_eq!(RepositoryRequester::from_actor("alice", None), user("alice"));
+    assert_eq!(
+        RepositoryRequester::from_actor("alice", None),
+        user("alice")
+    );
     assert_eq!(
         RepositoryRequester::from_actor("alice", Some(0)),
         user("alice")

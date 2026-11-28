@@ -71,9 +71,33 @@ fn revalidate_source_repository_reference(
 /// - Template name is invalid (when provided)
 /// - Repository type is not a valid repository type name (when provided)
 /// - Template strategy is used without template name
+///
+/// Production code calls
+/// [`http_create_repository_request_to_domain_with_actor`] directly so the
+/// actor's numeric ID can be recorded; this no-ID form is kept for tests.
+#[cfg(test)]
 pub fn http_create_repository_request_to_domain(
     http_req: CreateRepositoryRequest,
     actor_login: String,
+) -> Result<RepositoryCreationRequest, ApiError> {
+    http_create_repository_request_to_domain_with_actor(http_req, actor_login, None)
+}
+
+/// Convert an HTTP create-repository request to a domain request, recording the
+/// numeric GitHub user ID of the actor when it is known.
+///
+/// Identical to [`http_create_repository_request_to_domain`] except that
+/// `actor_id` (the `uid` claim of the authenticated principal) is passed to the
+/// builder so the `Requested-by` trailer uses the ID-qualified noreply e-mail
+/// (ADR-012).
+///
+/// # Errors
+///
+/// Same as [`http_create_repository_request_to_domain`].
+pub fn http_create_repository_request_to_domain_with_actor(
+    http_req: CreateRepositoryRequest,
+    actor_login: String,
+    actor_id: Option<u64>,
 ) -> Result<RepositoryCreationRequest, ApiError> {
     // Validate and create branded types
     let name = RepositoryName::new(http_req.name).map_err(|e| {
@@ -242,6 +266,9 @@ pub fn http_create_repository_request_to_domain(
 
     // Set the actor identity via builder to keep all construction through one path
     builder = builder.actor(actor_login);
+    if let Some(id) = actor_id {
+        builder = builder.actor_id(id);
+    }
 
     Ok(builder.build())
 }
