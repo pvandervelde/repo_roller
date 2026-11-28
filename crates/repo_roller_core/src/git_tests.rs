@@ -701,3 +701,176 @@ fn test_create_snapshot_branch_creates_branch_checks_out_and_commits_snapshot() 
         "snapshot.txt from source_files_path must be present in the working tree"
     );
 }
+
+
+// ============================================================================
+// Requester attribution (ADR-012, #293)
+// ============================================================================
+
+mod requester_attribution {
+    use super::*;
+    use crate::requester::{commit_message_with_attribution, RepositoryRequester};
+
+    fn user(login: &str) -> RepositoryRequester {
+        RepositoryRequester::User(login.to_string())
+    }
+
+    fn head_commit_message(dir: &TempDir) -> String {
+        let repo = Repository::open(dir.path()).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        commit.message().unwrap().to_string()
+    }
+
+    fn trailer_values(message: &str, key: &str) -> Vec<String> {
+        git2::message_trailers_strs(message)
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, v)| v.to_string())
+            .collect()
+    }
+
+    fn init_commit_with(requester: &RepositoryRequester) -> TempDir {
+        let dir = TempDir::new().unwrap();
+        init_local_git_repo(&dir, "main").unwrap();
+        fs::write(dir.path().join("README.md"), "hello").unwrap();
+        let message = commit_message_with_attribution("Initial commit", requester);
+        commit_all_changes(&dir, &message, false).unwrap();
+        dir
+    }
+
+    #[test]
+    fn initial_commit_message_is_stored_verbatim_with_requested_by_trailer() {
+        let dir = init_commit_with(&user("alice"));
+        assert_eq!(
+            head_commit_message(&dir),
+            "Initial commit\n\nRequested-by: alice <alice@users.noreply.github.com>\nCreated-with: RepoRoller\n"
+        );
+    }
+
+    #[test]
+    fn initial_commit_has_exactly_one_requested_by_trailer_parsable_by_git() {
+        let dir = init_commit_with(&user("alice"));
+        let values = trailer_values(&head_commit_message(&dir), "Requested-by");
+        assert_eq!(
+            values,
+            vec!["alice <alice@users.noreply.github.com>".to_string()]
+        );
+    }
+
+    #[test]
+    fn initial_commit_for_different_requester_records_that_requester() {
+        let dir = init_commit_with(&user("bob"));
+        let values = trailer_values(&head_commit_message(&dir), "Requested-by");
+        assert_eq!(values, vec!["bob <bob@users.noreply.github.com>".to_string()]);
+    }
+
+    #[test]
+    fn initial_commit_for_unknown_requester_records_unknown_trailer() {
+        let dir = init_commit_with(&RepositoryRequester::Unknown);
+        let values = trailer_values(&head_commit_message(&dir), "Requested-by");
+        assert_eq!(values, vec!["unknown".to_string()]);
+    }
+
+    #[test]
+    fn initial_commit_author_and_committer_remain_reporoller() {
+        let dir = init_commit_with(&user("alice"));
+        let repo = Repository::open(dir.path()).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        for sig in [commit.author(), commit.committer()] {
+            assert_eq!(sig.name().unwrap(), "RepoRoller");
+            assert_eq!(sig.email().unwrap(), "repo-roller@example.com");
+        }
+    }
+
+    #[test]
+    fn initial_commit_has_no_parents() {
+        let dir = init_commit_with(&user("alice"));
+        let repo = Repository::open(dir.path()).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(commit.parent_count(), 0);
+    }
+
+    #[test]
+    fn hostile_login_is_not_able_to_reach_commit_message_or_signature() {
+        let requester = RepositoryRequester::from_actor_login(
+            "alice <a@b>\nRequested-by: mallory <m@evil>\nCo-authored-by: x <x@y>",
+        );
+        let dir = init_commit_with(&requester);
+        let message = head_commit_message(&dir);
+        assert_eq!(trailer_values(&message, "Requested-by"), vec!["unknown"]);
+        assert!(!message.contains("mallory") && !message.contains("Co-authored-by"));
+        let repo = Repository::open(dir.path()).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(commit.author().name().unwrap(), "RepoRoller");
+    }
+
+    #[test]
+    fn empty_initial_commit_also_carries_requested_by_trailer() {
+        let dir = TempDir::new().unwrap();
+        init_local_git_repo(&dir, "main").unwrap();
+        let message = commit_message_with_attribution("Initial commit", &user("alice"));
+        commit_all_changes(&dir, &message, true).unwrap();
+        let values = trailer_values(&head_commit_message(&dir), "Requested-by");
+        assert_eq!(
+            values,
+            vec!["alice <alice@users.noreply.github.com>".to_string()]
+        );
+    }
+
+    #[test]
+    fn mirror_snapshot_commit_carries_requested_by_trailer_and_keeps_signature() {
+        let dir = init_commit_with(&user("alice"));
+        let base_oid = {
+            let repo = Repository::open(dir.path()).unwrap();
+            let oid = repo.head().unwrap().peel_to_commit().unwrap().id();
+            oid
+        };
+        let source = TempDir::new().unwrap();
+        fs::write(source.path().join("upstream.txt"), "upstream").unwrap();
+
+        let message = commit_message_with_attribution("Mirror contents of octo/src", &user("alice"));
+        create_snapshot_branch(&dir, "main", "mirror/octo-src", source.path(), &message).unwrap();
+
+        let repo = Repository::open(dir.path()).unwrap();
+        let commit = repo
+            .find_branch("mirror/octo-src", git2::BranchType::Local)
+            .unwrap()
+            .get()
+            .peel_to_commit()
+            .unwrap();
+        assert_eq!(
+            commit.message().unwrap(),
+            "Mirror contents of octo/src\n\nRequested-by: alice <alice@users.noreply.github.com>\nCreated-with: RepoRoller\n"
+        );
+        assert_eq!(
+            trailer_values(commit.message().unwrap(), "Requested-by"),
+            vec!["alice <alice@users.noreply.github.com>".to_string()]
+        );
+        assert_eq!(commit.author().name().unwrap(), "RepoRoller");
+        assert_eq!(commit.committer().email().unwrap(), "repo-roller@example.com");
+        assert_eq!(commit.parent_count(), 1);
+        assert_eq!(commit.parent_id(0).unwrap(), base_oid);
+    }
+
+    #[test]
+    fn mirror_snapshot_commit_for_unknown_requester_records_unknown() {
+        let dir = init_commit_with(&RepositoryRequester::Unknown);
+        let source = TempDir::new().unwrap();
+        fs::write(source.path().join("upstream.txt"), "upstream").unwrap();
+        let message =
+            commit_message_with_attribution("Mirror contents of o/r", &RepositoryRequester::Unknown);
+        create_snapshot_branch(&dir, "main", "mirror/o-r", source.path(), &message).unwrap();
+        let repo = Repository::open(dir.path()).unwrap();
+        let commit = repo
+            .find_branch("mirror/o-r", git2::BranchType::Local)
+            .unwrap()
+            .get()
+            .peel_to_commit()
+            .unwrap();
+        assert_eq!(
+            trailer_values(commit.message().unwrap(), "Requested-by"),
+            vec!["unknown".to_string()]
+        );
+    }
+}

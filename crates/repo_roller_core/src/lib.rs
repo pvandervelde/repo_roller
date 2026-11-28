@@ -114,6 +114,9 @@ mod errors;
 // Git operations module
 mod git;
 
+pub mod requester;
+pub use requester::{commit_message_with_attribution, RepositoryRequester};
+
 // Configuration resolution and application module
 mod configuration;
 
@@ -320,6 +323,15 @@ impl From<DateTime<Utc>> for Timestamp {
     fn from(dt: DateTime<Utc>) -> Self {
         Self::from_datetime(dt)
     }
+}
+
+/// Commit message for the mirror review-branch snapshot commit (ADR-012).
+pub(crate) fn mirror_snapshot_commit_message(
+    _source_owner: &str,
+    _source_name: &str,
+    _requester: &RepositoryRequester,
+) -> String {
+    todo!("ADR-012: Mirror contents of <owner>/<repo> with attribution trailers")
 }
 
 #[cfg(test)]
@@ -1116,6 +1128,7 @@ async fn initialize_git_repository(
     installation_repo_client: &dyn RepositoryClient,
     organization: &str,
     allow_empty_commit: bool,
+    _requester: &RepositoryRequester,
 ) -> RepoRollerResult<String> {
     info!(
         "Getting organization default branch setting for: {}",
@@ -1842,6 +1855,7 @@ async fn create_standard_repository(
         &*clients.installation_repo_client,
         request.owner.as_ref(),
         allow_empty_commit,
+        &request.requester(),
     )
     .await?;
 
@@ -2088,6 +2102,7 @@ async fn create_source_only_mirror_repository(
         &*clients.installation_repo_client,
         request.owner.as_ref(),
         allow_empty_commit,
+        &request.requester(),
     )
     .await?;
 

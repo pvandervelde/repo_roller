@@ -37,6 +37,10 @@ mod create_cmd_tests;
 #[path = "create_cmd_fork_mirror_tests.rs"]
 mod create_cmd_fork_mirror_tests;
 
+#[cfg(test)]
+#[path = "create_cmd_requester_tests.rs"]
+mod create_cmd_requester_tests;
+
 /// Loads CLI-specific configuration from a user-provided config file.
 ///
 /// This function loads CLI-specific configuration (name, owner, template) from
@@ -221,6 +225,26 @@ pub struct CreateArgs {
     /// Without it, only current file contents are mirrored via a PR (source-only mirror).
     #[arg(long, requires = "mirror_from")]
     pub mirror_history: bool,
+
+    /// GitHub login recorded as the requester in the initial commit (ADR-012).
+    ///
+    /// Precedence: this flag, then the `GITHUB_ACTOR` environment variable,
+    /// then `reporoller-cli`. The value is self-asserted.
+    #[arg(long, value_name = "LOGIN")]
+    pub requested_by: Option<String>,
+}
+
+/// Resolves the requester login for the CLI (ADR-012): `flag` first, then
+/// `github_actor` (the `GITHUB_ACTOR` value), then `reporoller-cli`.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidArguments`] if the chosen value is not a valid GitHub login.
+pub(crate) fn resolve_requested_by(
+    _flag: Option<&str>,
+    _github_actor: Option<&str>,
+) -> Result<String, Error> {
+    todo!("ADR-012: resolve and validate requester login")
 }
 
 /// Creates a repository using the default application configuration and authentication.
@@ -672,9 +696,17 @@ pub struct CreateCommandOptions<'a> {
     pub mirror_from: &'a Option<String>,
     /// Whether to preserve full commit history for a mirror (`--mirror-history`).
     pub mirror_history: bool,
+    /// Requester login from `--requested-by` (see [`resolve_requested_by`]).
+    pub requested_by: Option<&'a str>,
 }
 
 impl<'a> CreateCommandOptions<'a> {
+    /// Sets the `--requested-by` value.
+    pub fn with_requested_by(mut self, requested_by: Option<&'a str>) -> Self {
+        self.requested_by = requested_by;
+        self
+    }
+
     /// Creates new CreateCommandOptions from individual CLI arguments.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -704,6 +736,7 @@ impl<'a> CreateCommandOptions<'a> {
             fork_from,
             mirror_from,
             mirror_history,
+            requested_by: None,
         }
     }
 }
