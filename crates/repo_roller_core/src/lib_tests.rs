@@ -3276,7 +3276,7 @@ mod requester_attribution_wiring {
     async fn initialize_git_repository_records_requester_in_initial_commit() {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("a.txt"), "a").unwrap();
-        let requester = RepositoryRequester::User("alice".to_string());
+        let requester = RepositoryRequester::new("alice").unwrap();
 
         initialize_git_repository(&dir, &repo_client(), "test-org", false, &requester)
             .await
@@ -3292,7 +3292,7 @@ mod requester_attribution_wiring {
     async fn initialize_git_repository_records_different_requester() {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("a.txt"), "a").unwrap();
-        let requester = RepositoryRequester::User("bob".to_string());
+        let requester = RepositoryRequester::new("bob").unwrap();
 
         initialize_git_repository(&dir, &repo_client(), "test-org", false, &requester)
             .await
@@ -3325,7 +3325,7 @@ mod requester_attribution_wiring {
     #[tokio::test]
     async fn initialize_git_repository_empty_strategy_commit_still_carries_trailer() {
         let dir = TempDir::new().unwrap();
-        let requester = RepositoryRequester::User("alice".to_string());
+        let requester = RepositoryRequester::new("alice").unwrap();
 
         initialize_git_repository(&dir, &repo_client(), "test-org", true, &requester)
             .await
@@ -3338,7 +3338,7 @@ mod requester_attribution_wiring {
     async fn initialize_git_repository_keeps_reporoller_author_and_committer() {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("a.txt"), "a").unwrap();
-        let requester = RepositoryRequester::User("alice".to_string());
+        let requester = RepositoryRequester::new("alice").unwrap();
 
         initialize_git_repository(&dir, &repo_client(), "test-org", false, &requester)
             .await
@@ -3357,7 +3357,7 @@ mod requester_attribution_wiring {
 
     #[test]
     fn mirror_snapshot_commit_message_uses_mirror_subject_and_requester_trailer() {
-        let requester = RepositoryRequester::User("alice".to_string());
+        let requester = RepositoryRequester::new("alice").unwrap();
         assert_eq!(
             mirror_snapshot_commit_message("octo", "src", &requester),
             "Mirror contents of octo/src\n\nRequested-by: alice <alice@users.noreply.github.com>\nCreated-with: RepoRoller\n"
@@ -3374,7 +3374,7 @@ mod requester_attribution_wiring {
 
     #[test]
     fn mirror_snapshot_commit_message_equals_generic_builder_output() {
-        let requester = RepositoryRequester::User("bob".to_string());
+        let requester = RepositoryRequester::new("bob").unwrap();
         assert_eq!(
             mirror_snapshot_commit_message("a", "b", &requester),
             commit_message_with_attribution("Mirror contents of a/b", &requester)

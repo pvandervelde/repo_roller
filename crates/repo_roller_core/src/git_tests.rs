@@ -712,7 +712,7 @@ mod requester_attribution {
     use crate::requester::{commit_message_with_attribution, RepositoryRequester};
 
     fn user(login: &str) -> RepositoryRequester {
-        RepositoryRequester::User(login.to_string())
+        RepositoryRequester::new(login).unwrap()
     }
 
     fn head_commit_message(dir: &TempDir) -> String {

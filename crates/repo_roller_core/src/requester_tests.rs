@@ -5,7 +5,17 @@ use super::*;
 use crate::errors::ValidationError;
 
 fn user(login: &str) -> RepositoryRequester {
-    RepositoryRequester::User(login.to_string())
+    RepositoryRequester::User {
+        login: login.to_string(),
+        id: None,
+    }
+}
+
+fn user_with_id(login: &str, id: u64) -> RepositoryRequester {
+    RepositoryRequester::User {
+        login: login.to_string(),
+        id: Some(id),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -393,6 +403,190 @@ fn hostile_actor_login_cannot_inject_extra_trailer_through_request_path() {
 }
 
 // ---------------------------------------------------------------------------
+// GitHub numeric ID: ID-qualified noreply form
+// ---------------------------------------------------------------------------
+
+#[test]
+fn with_github_id_records_login_and_id() {
+    assert_eq!(
+        RepositoryRequester::with_github_id("alice", 583231).unwrap(),
+        user_with_id("alice", 583231)
+    );
+}
+
+#[test]
+fn with_github_id_zero_is_treated_as_absent() {
+    assert_eq!(
+        RepositoryRequester::with_github_id("alice", 0).unwrap(),
+        user("alice")
+    );
+}
+
+#[test]
+fn with_github_id_still_validates_login() {
+    assert!(RepositoryRequester::with_github_id("a b", 5).is_err());
+    assert!(RepositoryRequester::with_github_id("", 5).is_err());
+}
+
+#[test]
+fn github_id_accessor_returns_id_or_none() {
+    assert_eq!(user_with_id("alice", 7).github_id(), Some(7));
+    assert_eq!(user("alice").github_id(), None);
+    assert_eq!(RepositoryRequester::Unknown.github_id(), None);
+}
+
+#[test]
+fn noreply_email_with_id_uses_id_qualified_form() {
+    assert_eq!(
+        user_with_id("alice", 583231).noreply_email().as_deref(),
+        Some("583231+alice@users.noreply.github.com")
+    );
+}
+
+#[test]
+fn noreply_email_for_bot_with_id_uses_id_qualified_form() {
+    assert_eq!(
+        user_with_id("dependabot[bot]", 49699333)
+            .noreply_email()
+            .as_deref(),
+        Some("49699333+dependabot[bot]@users.noreply.github.com")
+    );
+}
+
+#[test]
+fn from_actor_valid_login_with_id_maps_to_user_with_id() {
+    assert_eq!(
+        RepositoryRequester::from_actor("alice", Some(42)),
+        user_with_id("alice", 42)
+    );
+}
+
+#[test]
+fn from_actor_without_id_or_zero_id_maps_to_plain_user() {
+    assert_eq!(RepositoryRequester::from_actor("alice", None), user("alice"));
+    assert_eq!(
+        RepositoryRequester::from_actor("alice", Some(0)),
+        user("alice")
+    );
+}
+
+#[test]
+fn from_actor_invalid_login_with_id_maps_to_unknown() {
+    assert_eq!(
+        RepositoryRequester::from_actor("bad\nlogin", Some(42)),
+        RepositoryRequester::Unknown
+    );
+}
+
+#[test]
+fn display_ignores_id() {
+    assert_eq!(user_with_id("alice", 9).to_string(), "alice");
+}
+
+#[test]
+fn message_with_id_has_exact_id_qualified_format() {
+    assert_eq!(
+        commit_message_with_attribution("Initial commit", &user_with_id("alice", 583231)),
+        "Initial commit\n\nRequested-by: alice <583231+alice@users.noreply.github.com>\nCreated-with: RepoRoller\n"
+    );
+}
+
+#[test]
+fn git_parses_id_qualified_trailer() {
+    let msg = commit_message_with_attribution("Initial commit", &user_with_id("alice", 583231));
+    assert_eq!(
+        trailers(&msg)[0],
+        (
+            "Requested-by".to_string(),
+            "alice <583231+alice@users.noreply.github.com>".to_string()
+        )
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Subject sanitisation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn subject_newline_is_replaced_with_space() {
+    assert_eq!(
+        commit_message_with_attribution("line one\nline two", &user("alice")),
+        "line one line two\n\nRequested-by: alice <alice@users.noreply.github.com>\nCreated-with: RepoRoller\n"
+    );
+}
+
+#[test]
+fn subject_cr_nul_tab_and_unicode_controls_are_replaced_each_with_one_space() {
+    assert_eq!(
+        commit_message_with_attribution("a\rb\0c\td\u{85}e\u{1b}f", &user("alice")),
+        "a b c d e f\n\nRequested-by: alice <alice@users.noreply.github.com>\nCreated-with: RepoRoller\n"
+    );
+}
+
+#[test]
+fn subject_crlf_becomes_two_spaces_without_collapsing() {
+    assert_eq!(
+        commit_message_with_attribution("a\r\nb", &user("alice")),
+        "a  b\n\nRequested-by: alice <alice@users.noreply.github.com>\nCreated-with: RepoRoller\n"
+    );
+}
+
+#[test]
+fn subject_trailing_whitespace_is_trimmed() {
+    assert_eq!(
+        commit_message_with_attribution("Initial commit \n\n", &user("alice")),
+        "Initial commit\n\nRequested-by: alice <alice@users.noreply.github.com>\nCreated-with: RepoRoller\n"
+    );
+}
+
+#[test]
+fn subject_without_control_characters_is_unchanged() {
+    assert_eq!(
+        commit_message_with_attribution("Mirror  contents of o/r", &user("alice")),
+        "Mirror  contents of o/r\n\nRequested-by: alice <alice@users.noreply.github.com>\nCreated-with: RepoRoller\n"
+    );
+}
+
+#[test]
+fn subject_cannot_inject_a_second_requested_by_trailer() {
+    let msg = commit_message_with_attribution(
+        "Initial commit\nRequested-by: evil <evil@x>",
+        &user("alice"),
+    );
+    assert_eq!(
+        msg.lines()
+            .filter(|l| l.starts_with("Requested-by:"))
+            .count(),
+        1,
+        "{msg:?}"
+    );
+    assert_eq!(
+        trailers(&msg)[0],
+        (
+            "Requested-by".to_string(),
+            "alice <alice@users.noreply.github.com>".to_string()
+        )
+    );
+    assert_eq!(msg.lines().count(), 4, "{msg:?}");
+}
+
+#[test]
+fn subject_injection_via_carriage_return_yields_single_trailer() {
+    let msg = commit_message_with_attribution(
+        "x\r\n\r\nRequested-by: evil <evil@x>\r\n",
+        &RepositoryRequester::Unknown,
+    );
+    assert_eq!(
+        msg.lines()
+            .filter(|l| l.starts_with("Requested-by:"))
+            .count(),
+        1,
+        "{msg:?}"
+    );
+    assert!(!msg.contains('\r'));
+}
+
+// ---------------------------------------------------------------------------
 // Trailer parsability by git
 // ---------------------------------------------------------------------------
 
@@ -477,6 +671,50 @@ fn request_requester_for_second_actor_differs() {
 #[test]
 fn request_requester_for_default_builder_actor_is_reporoller() {
     assert_eq!(request_with_actor(None).requester(), user("reporoller"));
+}
+
+#[test]
+fn request_requester_uses_actor_id_when_present() {
+    let mut request = request_with_actor(Some("carol"));
+    request.actor_id = Some(1234);
+    assert_eq!(request.requester(), user_with_id("carol", 1234));
+}
+
+#[test]
+fn request_requester_builder_actor_id_is_used() {
+    use crate::{
+        ContentStrategy, OrganizationName, RepositoryCreationRequestBuilder, RepositoryName,
+    };
+    let request = RepositoryCreationRequestBuilder::new(
+        RepositoryName::new("my-repo").unwrap(),
+        OrganizationName::new("my-org").unwrap(),
+    )
+    .content_strategy(ContentStrategy::Empty)
+    .actor("carol".to_string())
+    .actor_id(99)
+    .build();
+    assert_eq!(request.actor_id, Some(99));
+    assert_eq!(request.requester(), user_with_id("carol", 99));
+}
+
+#[test]
+fn request_requester_default_actor_id_is_none() {
+    assert_eq!(request_with_actor(Some("carol")).actor_id, None);
+}
+
+#[test]
+fn request_requester_zero_actor_id_is_plain_form() {
+    let mut request = request_with_actor(Some("carol"));
+    request.actor_id = Some(0);
+    assert_eq!(request.requester(), user("carol"));
+}
+
+#[test]
+fn request_requester_invalid_login_with_id_is_unknown() {
+    let mut request = request_with_actor(Some("carol"));
+    request.actor_login = "bad actor\n".to_string();
+    request.actor_id = Some(5);
+    assert_eq!(request.requester(), RepositoryRequester::Unknown);
 }
 
 #[test]

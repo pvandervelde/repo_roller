@@ -76,6 +76,40 @@ proptest! {
         }
     }
 
+    /// For ANY subject the message keeps the fixed layout: exactly one
+    /// Requested-by line and no control characters in the subject line.
+    #[test]
+    fn arbitrary_subject_cannot_alter_trailers(subject in any::<String>(), id in proptest::option::of(any::<u64>())) {
+        let requester = RepositoryRequester::from_actor("alice", id);
+        let msg = commit_message_with_attribution(&subject, &requester);
+
+        let lines: Vec<&str> = msg.split('\n').collect();
+        prop_assert_eq!(lines.len(), 5, "{:?}", msg);
+        prop_assert_eq!(lines[1], "");
+        prop_assert_eq!(lines[4], "");
+        prop_assert_eq!(lines[3], "Created-with: RepoRoller");
+        prop_assert!(lines[2].starts_with("Requested-by: alice <"));
+        prop_assert_eq!(
+            msg.lines().filter(|l| l.starts_with("Requested-by:")).count(),
+            1
+        );
+        prop_assert!(!lines[0].chars().any(|c| c.is_control()), "{:?}", msg);
+        prop_assert!(!lines[0].ends_with(char::is_whitespace), "{:?}", msg);
+        prop_assert!(msg.ends_with('\n') && !msg.ends_with("\n\n"));
+    }
+
+    /// The e-mail uses the ID-qualified form exactly when a non-zero ID is given.
+    #[test]
+    fn email_form_follows_id(login in "[A-Za-z0-9]([A-Za-z0-9]|-[A-Za-z0-9]){0,15}", id in any::<u64>()) {
+        let requester = RepositoryRequester::from_actor(&login, Some(id));
+        let expected = if id == 0 {
+            format!("{login}@users.noreply.github.com")
+        } else {
+            format!("{id}+{login}@users.noreply.github.com")
+        };
+        prop_assert_eq!(requester.noreply_email(), Some(expected));
+    }
+
     /// Construction never panics on arbitrary input.
     #[test]
     fn construction_never_panics(input in any::<String>()) {

@@ -145,6 +145,7 @@ pub enum CreationMode {
 ///     teams: HashMap::new(),
 ///     collaborators: HashMap::new(),
 ///     actor_login: "alice".to_string(),
+///     actor_id: None,
 ///     repository_type: None,
 /// };
 ///
@@ -162,6 +163,7 @@ pub enum CreationMode {
 ///     teams,
 ///     collaborators: HashMap::new(),
 ///     actor_login: "bob".to_string(),
+///     actor_id: None,
 ///     repository_type: None,
 /// };
 /// ```
@@ -230,6 +232,14 @@ pub struct RepositoryCreationRequest {
     /// available, or the app installation slug as a fallback.
     /// For CLI requests this is `"reporoller-cli"`.
     pub actor_login: String,
+
+    /// Numeric GitHub user ID of the actor, if known (ADR-012).
+    ///
+    /// Used to build the ID-qualified noreply e-mail
+    /// (`<id>+<login>@users.noreply.github.com`) in the `Requested-by`
+    /// trailer. `None` or `0` means unknown and the plain noreply form is used.
+    /// The API sets it from the authenticated principal; the CLI leaves it `None`.
+    pub actor_id: Option<u64>,
 
     /// Caller-requested repository type override (raw, validated during
     /// creation against the template's `[repository_type]` policy).
@@ -325,6 +335,7 @@ pub struct RepositoryCreationRequestBuilder {
     teams: HashMap<String, AccessLevel>,
     collaborators: HashMap<String, AccessLevel>,
     actor_login: Option<String>,
+    actor_id: Option<u64>,
     repository_type: Option<String>,
 }
 
@@ -355,6 +366,7 @@ impl RepositoryCreationRequestBuilder {
             teams: HashMap::new(),
             collaborators: HashMap::new(),
             actor_login: None,
+            actor_id: None,
             repository_type: None,
         }
     }
@@ -380,6 +392,34 @@ impl RepositoryCreationRequestBuilder {
     /// ```
     pub fn actor(mut self, login: String) -> Self {
         self.actor_login = Some(login);
+        self
+    }
+
+    /// Set the numeric GitHub user ID of the actor initiating this request.
+    ///
+    /// Used to record the ID-qualified noreply e-mail in the `Requested-by`
+    /// commit trailer (ADR-012). Defaults to `None` (plain noreply form). An ID
+    /// of `0` is treated as unknown downstream.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use repo_roller_core::*;
+    /// # fn example() -> Result<(), Box<dyn std::error::Error>> {
+    /// let request = RepositoryCreationRequestBuilder::new(
+    ///     RepositoryName::new("my-repo")?,
+    ///     OrganizationName::new("my-org")?,
+    /// )
+    /// .actor("alice".to_string())
+    /// .actor_id(583231)
+    /// .content_strategy(ContentStrategy::Empty)
+    /// .build();
+    /// assert_eq!(request.actor_id, Some(583231));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn actor_id(mut self, id: u64) -> Self {
+        self.actor_id = Some(id);
         self
     }
 
@@ -604,6 +644,7 @@ impl RepositoryCreationRequestBuilder {
             teams: self.teams,
             collaborators: self.collaborators,
             actor_login: self.actor_login.unwrap_or_else(|| "reporoller".to_string()),
+            actor_id: self.actor_id,
             repository_type: self.repository_type,
         }
     }
