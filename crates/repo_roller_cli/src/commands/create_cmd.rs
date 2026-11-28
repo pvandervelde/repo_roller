@@ -24,7 +24,7 @@ use keyring::Entry;
 use repo_roller_core::{
     permissions::AccessLevel, ContentStrategy, CreationMode, OrganizationName, RepoRollerResult,
     RepositoryCreationRequest, RepositoryCreationRequestBuilder, RepositoryCreationResult,
-    RepositoryName, SourceRepositoryReference, TemplateName,
+    RepositoryName, RepositoryRequester, SourceRepositoryReference, TemplateName,
 };
 use std::{collections::HashMap, fs, future::Future};
 use tracing::{debug, error, info};
@@ -240,12 +240,28 @@ pub struct CreateArgs {
 /// # Errors
 ///
 /// Returns [`Error::InvalidArguments`] if the chosen value is not a valid GitHub login.
+///
+/// An empty or whitespace-only `github_actor` is treated as unset. An empty
+/// `flag` is invalid. The error message never echoes the rejected value.
 pub(crate) fn resolve_requested_by(
-    _flag: Option<&str>,
-    _github_actor: Option<&str>,
+    flag: Option<&str>,
+    github_actor: Option<&str>,
 ) -> Result<String, Error> {
-    todo!("ADR-012: resolve and validate requester login")
+    let (candidate, source) = match (flag, github_actor) {
+        (Some(value), _) => (value, "--requested-by"),
+        (None, Some(actor)) if !actor.trim().is_empty() => (actor, "GITHUB_ACTOR"),
+        _ => (DEFAULT_REQUESTER, "default"),
+    };
+    RepositoryRequester::new(candidate).map_err(|e| {
+        Error::InvalidArguments(format!(
+            "Invalid requester login from {source}: {e}. Expected a GitHub login (1-39 letters, digits or single hyphens, optionally ending in [bot])"
+        ))
+    })?;
+    Ok(candidate.to_string())
 }
+
+/// Requester recorded when neither `--requested-by` nor `GITHUB_ACTOR` is set.
+const DEFAULT_REQUESTER: &str = "reporoller-cli";
 
 /// Creates a repository using the default application configuration and authentication.
 ///
@@ -653,10 +669,12 @@ where
 
     builder = builder.teams(teams).collaborators(collaborators);
 
-    // CLI acts as the "reporoller-cli" service actor. Determining the
-    // specific human user behind an installation token requires an additional
-    // GitHub API call (/user) which is not yet wired for the CLI path.
-    builder = builder.actor("reporoller-cli".to_string());
+    // The requester is self-asserted: --requested-by, then GITHUB_ACTOR, then
+    // the "reporoller-cli" service actor (ADR-012). Validated before any
+    // repository creation is attempted.
+    let github_actor = std::env::var("GITHUB_ACTOR").ok();
+    let requested_by = resolve_requested_by(options.requested_by, github_actor.as_deref())?;
+    builder = builder.actor(requested_by);
 
     let req = builder.build();
 

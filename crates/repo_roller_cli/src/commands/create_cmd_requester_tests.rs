@@ -76,19 +76,28 @@ fn invalid_flag_is_invalid_arguments() {
 #[test]
 fn invalid_flag_is_not_silently_replaced_by_valid_env() {
     let result = resolve_requested_by(Some("bad name"), Some("bob"));
-    assert!(matches!(result, Err(Error::InvalidArguments(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::InvalidArguments(_))),
+        "{result:?}"
+    );
 }
 
 #[test]
 fn invalid_flag_is_not_silently_replaced_by_default() {
     let result = resolve_requested_by(Some("a\nRequested-by: x"), None);
-    assert!(matches!(result, Err(Error::InvalidArguments(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::InvalidArguments(_))),
+        "{result:?}"
+    );
 }
 
 #[test]
 fn invalid_env_value_is_invalid_arguments() {
     let result = resolve_requested_by(None, Some("not a login"));
-    assert!(matches!(result, Err(Error::InvalidArguments(_))), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::InvalidArguments(_))),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -194,7 +203,10 @@ async fn invalid_requested_by_fails_with_invalid_arguments_and_creates_nothing()
         matches!(result, Err(Error::InvalidArguments(_))),
         "{result:?}"
     );
-    assert!(captured.is_empty(), "repository creation must not be attempted");
+    assert!(
+        captured.is_empty(),
+        "repository creation must not be attempted"
+    );
 }
 
 #[tokio::test]
