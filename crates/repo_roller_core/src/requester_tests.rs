@@ -448,11 +448,16 @@ fn git_parses_bot_trailer() {
 // ---------------------------------------------------------------------------
 
 fn request_with_actor(actor: Option<&str>) -> RepositoryCreationRequest {
-    use crate::{OrganizationName, RepositoryCreationRequestBuilder, RepositoryName};
+    use crate::{
+        ContentStrategy, OrganizationName, RepositoryCreationRequestBuilder, RepositoryName,
+    };
+    // The builder panics for the default Template strategy without a template,
+    // so use the empty strategy.
     let mut b = RepositoryCreationRequestBuilder::new(
         RepositoryName::new("my-repo").unwrap(),
         OrganizationName::new("my-org").unwrap(),
-    );
+    )
+    .content_strategy(ContentStrategy::Empty);
     if let Some(a) = actor {
         b = b.actor(a.to_string());
     }

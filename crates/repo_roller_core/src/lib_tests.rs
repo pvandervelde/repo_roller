@@ -3254,7 +3254,6 @@ proptest::proptest! {
     }
 }
 
-
 // ============================================================================
 // Requester attribution wiring (ADR-012, #293)
 // ============================================================================
@@ -3350,7 +3349,10 @@ mod requester_attribution_wiring {
         assert_eq!(commit.author().name().unwrap(), "RepoRoller");
         assert_eq!(commit.author().email().unwrap(), "repo-roller@example.com");
         assert_eq!(commit.committer().name().unwrap(), "RepoRoller");
-        assert_eq!(commit.committer().email().unwrap(), "repo-roller@example.com");
+        assert_eq!(
+            commit.committer().email().unwrap(),
+            "repo-roller@example.com"
+        );
     }
 
     #[test]

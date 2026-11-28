@@ -223,8 +223,9 @@ pub(crate) fn prepare_index_and_tree(
 /// commit RepoRoller creates on a caller's behalf (initial commits, mirror
 /// snapshot commits).
 ///
-/// In a real implementation, this would use actual user information instead
-/// of a fixed identity.
+/// The identity is fixed by design: the requesting user is recorded in a
+/// `Requested-by` commit message trailer instead of the author/committer
+/// fields (see ADR-012).
 fn repo_roller_signature() -> Result<Signature<'static>, SystemError> {
     Signature::now("RepoRoller", "repo-roller@example.com").map_err(|e| {
         error!("Failed to create signature: {}", e);
@@ -292,7 +293,8 @@ pub(crate) fn create_initial_commit(
     })?;
 
     // Create signature for both author and committer
-    // In a real implementation, this would use actual user information
+    // Author and committer are RepoRoller by design; the requester is recorded
+    // in the commit message trailer (ADR-012).
     let signature = repo_roller_signature()?;
 
     debug!("Git signature created for RepoRoller");
