@@ -70,6 +70,31 @@ fn new_accepts_single_internal_hyphen() {
     assert_eq!(RepositoryRequester::new("a-b").unwrap(), user("a-b"));
 }
 
+#[test]
+fn new_accepts_enterprise_managed_user_logins_with_underscore() {
+    for login in ["alice_acme", "a_b", "Alice-Smith_Acme", "a_1", "1_a", "dependabot_x[bot]"] {
+        assert_eq!(RepositoryRequester::new(login).unwrap(), user(login), "{login}");
+    }
+}
+
+#[test]
+fn new_accepts_39_character_login_containing_underscore() {
+    let login = format!("{}_b", "a".repeat(37));
+    assert_eq!(login.len(), 39);
+    assert_eq!(RepositoryRequester::new(&login).unwrap(), user(&login));
+}
+
+#[test]
+fn new_rejects_underscore_violations_with_invalid_format_variant() {
+    for input in ["_a", "a_", "a__b", "a-_b", "a_-b", "_"] {
+        let err = RepositoryRequester::new(input).unwrap_err();
+        assert!(
+            matches!(err, ValidationError::InvalidFormat { .. }),
+            "{input:?} -> {err:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Validation: invalid logins (table)
 // ---------------------------------------------------------------------------
@@ -110,7 +135,15 @@ fn new_rejects_every_invalid_login_in_table() {
         ("trailing space", "alice ".into()),
         ("leading space", " alice".into()),
         ("trailing newline", "alice\n".into()),
-        ("underscore", "a_b".into()),
+        ("leading underscore", "_a".into()),
+        ("trailing underscore", "a_".into()),
+        ("only underscore", "_".into()),
+        ("double underscore", "a__b".into()),
+        ("hyphen then underscore", "a-_b".into()),
+        ("underscore then hyphen", "a_-b".into()),
+        ("underscore before bot", "a_[bot]".into()),
+        ("leading underscore with bot", "_a[bot]".into()),
+        ("40 chars with underscore", format!("{}_b", "a".repeat(38))),
         ("dot", "a.b".into()),
         ("at sign", "alice@example.com".into()),
         ("slash", "a/b".into()),
@@ -257,7 +290,16 @@ fn from_actor_login_invalid_maps_to_unknown() {
 
 #[test]
 fn from_actor_login_agrees_with_new_for_valid_and_invalid_inputs() {
-    for input in ["alice", "bad name", "a", "", "x[bot]", "x[bot][bot]"] {
+    for input in [
+        "alice",
+        "bad name",
+        "a",
+        "",
+        "x[bot]",
+        "x[bot][bot]",
+        "alice_acme",
+        "_a",
+    ] {
         let expected = RepositoryRequester::new(input).unwrap_or(RepositoryRequester::Unknown);
         assert_eq!(RepositoryRequester::from_actor_login(input), expected);
     }
@@ -291,6 +333,35 @@ fn noreply_email_for_bot_keeps_bot_suffix() {
         user("dependabot[bot]").noreply_email().as_deref(),
         Some("dependabot[bot]@users.noreply.github.com")
     );
+}
+
+#[test]
+fn noreply_email_for_underscore_login_plain_and_id_forms() {
+    assert_eq!(
+        user("alice_acme").noreply_email().as_deref(),
+        Some("alice_acme@users.noreply.github.com")
+    );
+    assert_eq!(
+        user_with_id("alice_acme", 123).noreply_email().as_deref(),
+        Some("123+alice_acme@users.noreply.github.com")
+    );
+}
+
+#[test]
+fn git_parses_underscore_login_trailer_as_single_requested_by() {
+    for requester in [user("alice_acme"), user_with_id("alice_acme", 123)] {
+        let msg = commit_message_with_attribution("Initial commit", &requester);
+        let parsed = trailers(&msg);
+        assert_eq!(parsed.len(), 2, "{parsed:?}");
+        assert_eq!(parsed[0].0, "Requested-by");
+        assert_eq!(
+            parsed[0].1,
+            format!(
+                "alice_acme <{}>",
+                requester.noreply_email().unwrap()
+            )
+        );
+    }
 }
 
 #[test]

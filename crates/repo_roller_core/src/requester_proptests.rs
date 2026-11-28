@@ -7,10 +7,15 @@ fn is_valid_login(s: &str) -> bool {
     let body = s.strip_suffix("[bot]").unwrap_or(s);
     !body.is_empty()
         && body.len() <= 39
-        && body.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        && !body.starts_with('-')
-        && !body.ends_with('-')
+        && body
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !body.starts_with(['-', '_'])
+        && !body.ends_with(['-', '_'])
         && !body.contains("--")
+        && !body.contains("__")
+        && !body.contains("-_")
+        && !body.contains("_-")
 }
 
 proptest! {
@@ -49,13 +54,13 @@ proptest! {
 
     /// new() accepts exactly the specified whitelist.
     #[test]
-    fn new_accepts_iff_login_matches_whitelist(input in "[A-Za-z0-9\\-\\[\\]bot <>\\n]{0,45}") {
+    fn new_accepts_iff_login_matches_whitelist(input in "[A-Za-z0-9\\-_\\[\\]bot <>\\n]{0,45}") {
         prop_assert_eq!(RepositoryRequester::new(&input).is_ok(), is_valid_login(&input));
     }
 
     /// Valid logins round-trip through new/login/Display and the e-mail is derived from them.
     #[test]
-    fn valid_login_roundtrips(login in "[A-Za-z0-9]([A-Za-z0-9]|-[A-Za-z0-9]){0,15}") {
+    fn valid_login_roundtrips(login in "[A-Za-z0-9]([A-Za-z0-9]|[-_][A-Za-z0-9]){0,15}") {
         let requester = RepositoryRequester::new(&login).unwrap();
         prop_assert_eq!(requester.login(), Some(login.as_str()));
         prop_assert_eq!(requester.to_string(), login.clone());
@@ -100,7 +105,7 @@ proptest! {
 
     /// The e-mail uses the ID-qualified form exactly when a non-zero ID is given.
     #[test]
-    fn email_form_follows_id(login in "[A-Za-z0-9]([A-Za-z0-9]|-[A-Za-z0-9]){0,15}", id in any::<u64>()) {
+    fn email_form_follows_id(login in "[A-Za-z0-9]([A-Za-z0-9]|[-_][A-Za-z0-9]){0,15}", id in any::<u64>()) {
         let requester = RepositoryRequester::from_actor(&login, Some(id));
         let expected = if id == 0 {
             format!("{login}@users.noreply.github.com")
