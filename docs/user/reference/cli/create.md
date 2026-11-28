@@ -87,6 +87,12 @@ Requested-by: octocat <octocat@users.noreply.github.com>
 Created-with: RepoRoller
 ```
 
+The e-mail is always a GitHub noreply address. The CLI does not know your numeric GitHub
+user ID, so it uses the plain `<login>@users.noreply.github.com` form. Repositories created
+through the REST API use the ID-qualified form `<id>+<login>@users.noreply.github.com`
+whenever the numeric ID is known, which stays tied to the account even if the login is
+later reused by someone else.
+
 The commit author and committer remain `RepoRoller`. Mirror creation without
 `--mirror-history` records the same trailers on the snapshot commit pushed to the review
 branch. Forks (`--fork-from`) and full-history mirrors (`--mirror-history`) do not create

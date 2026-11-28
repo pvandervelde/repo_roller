@@ -8,25 +8,34 @@ See ADR-012. Module: `repo_roller_core::requester`.
 /// Identity of the user who requested repository creation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RepositoryRequester {
-    /// A validated GitHub login (or `name[bot]`).
-    User(String),
+    /// A validated GitHub login (or `name[bot]`) and, if known, its numeric GitHub user ID.
+    /// The id is never `Some(0)` when built through the constructors (0 means absent).
+    User { login: String, id: Option<u64> },
     /// Identity absent or failed validation.
     Unknown,
 }
 
 impl RepositoryRequester {
     pub fn new(login: &str) -> Result<Self, ValidationError>; // strict whitelist, see below
+    pub fn with_github_id(login: &str, id: u64) -> Result<Self, ValidationError>; // id 0 => None
     pub fn from_actor_login(actor_login: &str) -> Self;       // lenient: invalid -> Unknown (warn!)
+    pub fn from_actor(actor_login: &str, actor_id: Option<u64>) -> Self; // lenient, with id
     pub fn login(&self) -> Option<&str>;
-    pub fn noreply_email(&self) -> Option<String>;            // "<login>@users.noreply.github.com"
+    pub fn github_id(&self) -> Option<u64>;                   // None for 0 / unknown
+    pub fn noreply_email(&self) -> Option<String>;
+    // "<id>+<login>@users.noreply.github.com" if id known, else "<login>@users.noreply.github.com"
 }
 impl std::fmt::Display for RepositoryRequester {}              // login, or "unknown"
 
 pub fn commit_message_with_attribution(subject: &str, requester: &RepositoryRequester) -> String;
 
 impl RepositoryCreationRequest {
-    pub fn requester(&self) -> RepositoryRequester; // from_actor_login(&self.actor_login)
+    pub fn requester(&self) -> RepositoryRequester; // from_actor(&actor_login, actor_id)
 }
+
+// RepositoryCreationRequest gains: pub actor_id: Option<u64>
+// RepositoryCreationRequestBuilder gains: pub fn actor_id(self, id: u64) -> Self  (default None)
+
 ```
 
 ## Validation (`RepositoryRequester::new`)
@@ -42,11 +51,16 @@ impl RepositoryCreationRequest {
 ```text
 <subject>
 
-Requested-by: <login> <<login>@users.noreply.github.com>
+Requested-by: <login> <<id>+<login>@users.noreply.github.com>
 Created-with: RepoRoller
 ```
 
+- E-mail is `<id>+<login>@users.noreply.github.com` when the numeric GitHub user ID is known and
+  non-zero, otherwise `<login>@users.noreply.github.com`. Bot logins (`name[bot]`) follow the same
+  rule.
 - Subject is the existing internal message (`Initial commit`, `Mirror contents of owner/repo`).
+  It is sanitised: every control character (CR, LF, NUL, tab, other Unicode control characters) is
+  replaced by a single space, nothing else is collapsed, trailing whitespace is trimmed.
 - Unknown: `Requested-by: unknown` (no e-mail part).
 - One blank line between subject and trailers; message ends with a single newline.
 - `commit_message_with_attribution` is total and pure.
@@ -59,4 +73,10 @@ Created-with: RepoRoller
    rejected by `new` and map to `Unknown` in `from_actor_login`.
 4. Mirror snapshot commit carries the same trailer; fork mode creates no commit.
 5. CLI: `--requested-by` > `GITHUB_ACTOR` > `reporoller-cli`; invalid value => `InvalidArguments`.
-6. API behaviour unchanged (actor already comes from the authenticated principal).
+6. API: the actor comes from the authenticated principal. The numeric id comes from the optional
+   `uid` claim of the backend JWT (set at token exchange from the GitHub `GET /user` `id`), carried
+   as `AuthContext::user_id` (0 treated as absent) into `RepositoryCreationRequest::actor_id`.
+   Tokens without `uid` remain valid and yield the plain e-mail form. A `uid` is not used for
+   loginless principals or the `reporoller-api` fallback.
+7. CLI has no numeric id and always uses the plain form.
+8. A subject containing `\nRequested-by: evil <evil@x>` yields exactly one `Requested-by` trailer.

@@ -52,8 +52,9 @@ Organisation security settings and branch protection rules are applied in all th
 ## Requester attribution
 
 The initial commit of every repository RepoRoller creates (and the snapshot commit of a
-source-only mirror) ends with `Requested-by: <login> <<login>@users.noreply.github.com>`
-and `Created-with: RepoRoller` trailers. The author and committer stay `RepoRoller`. Read
+source-only mirror) ends with `Requested-by: <login> <<id>+<login>@users.noreply.github.com>`
+and `Created-with: RepoRoller` trailers (the plain `<login>@users.noreply.github.com`
+form when the numeric GitHub user ID is unknown, as with the CLI). The author and committer stay `RepoRoller`. Read
 the requester with
 `git log --reverse --format='%(trailers:key=Requested-by,valueonly)'`. Through the API the
 login is the authenticated principal; through the CLI it is self-asserted. See

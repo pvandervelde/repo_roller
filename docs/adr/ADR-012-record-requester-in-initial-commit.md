@@ -29,7 +29,7 @@ trailers or name/e-mail delimiters.
    ```text
    Initial commit
 
-   Requested-by: alice <alice@users.noreply.github.com>
+   Requested-by: alice <583231+alice@users.noreply.github.com>
    Created-with: RepoRoller
    ```
 
@@ -41,28 +41,46 @@ trailers or name/e-mail delimiters.
 3. The same trailer is added to the mirror review-branch snapshot commit. Fork creation makes no
    local commit (GitHub creates the fork), so no in-repository record exists for forks; this is a
    documented limitation. Fork attribution remains in RepoRoller logs and events.
-4. A new branded type `RepositoryRequester` in `repo_roller_core::requester` (enum `User(login)` /
-   `Unknown`) validates the identity against GitHub login syntax (ASCII alphanumerics and single
+4. A new branded type `RepositoryRequester` in `repo_roller_core::requester` (enum
+   `User { login, id: Option<u64> }` / `Unknown`) validates the identity against GitHub login syntax (ASCII alphanumerics and single
    hyphens, 1-39 characters, optional `[bot]` suffix). It is a strict whitelist, so newlines, `<`,
    `>`, spaces and control characters can never reach the commit message.
-5. Only the login is recorded; the e-mail is always the derived GitHub noreply address
-   `<login>@users.noreply.github.com`. No real e-mail address is read, stored or exposed.
+5. The login and, when known, the numeric GitHub user ID are recorded; the e-mail is always a
+   derived GitHub noreply address, never a real one. When the numeric ID is available the address
+   is the ID-qualified form `<id>+<login>@users.noreply.github.com`; otherwise it falls back to the
+   plain `<login>@users.noreply.github.com`. An ID of `0` is invalid and treated as absent. The ID
+   is numeric, so it cannot inject trailer or e-mail delimiters. The ID-qualified form is bound to
+   the account rather than the name, so it resolves the legacy-form risk that a login released by
+   its owner and re-registered by someone else would appear to match old trailers; that risk
+   remains only when the ID is unknown (CLI, tokens issued before the `uid` claim). No real
+   e-mail address is read, stored or exposed.
 6. Unknown/invalid identities do not abort creation: they are recorded as `Requested-by: unknown`
    and a warning (without the raw value) is logged. Audit metadata must not become a
    denial-of-service lever, but the gap must be visible rather than silently dropped.
-7. Identity sources: API = authenticated principal login (already wired via `actor_login`);
-   CLI = `--requested-by <login>` flag, else `GITHUB_ACTOR`, else `reporoller-cli`, validated at the
-   CLI edge with a clear error. CLI values are self-asserted (the operator runs the tool with their
-   own credentials) and documented as such; API values are server-authenticated.
+7. Identity sources: API = authenticated principal login (already wired via `actor_login`) and
+   numeric ID (new optional `uid` JWT claim, set at token exchange from the `id` of the GitHub
+   `GET /user` response; tokens without it keep working and use the plain form); CLI =
+   `--requested-by <login>` flag, else `GITHUB_ACTOR`, else `reporoller-cli`, validated at the CLI
+   edge with a clear error, with no ID (plain form). CLI values are self-asserted (the operator
+   runs the tool with their own credentials) and documented as such; API values are
+   server-authenticated. A `uid` is only used together with a real login, never with the
+   `reporoller-api` fallback.
 8. `RepositoryCreationRequest` keeps `actor_login: String` (public API/test compatibility) and gains
-   `requester()` which derives the `RepositoryRequester`. No new field, so one source of truth.
+   `actor_id: Option<u64>` (builder `.actor_id(u64)`, default `None`) plus `requester()` which
+   derives the `RepositoryRequester` from both.
+9. The commit subject is sanitised in `commit_message_with_attribution`: every control character
+   (CR, LF, NUL, tab and other Unicode control characters) is replaced by one space, nothing else is
+   collapsed, and trailing whitespace is trimmed. A subject can therefore never add lines or a
+   second `Requested-by` trailer, even if a future caller passes untrusted text.
 
 ## Consequences
 
 - Enables: tamper-evident, tool-readable, infrastructure-independent audit trail per repository.
 - Forbids: requester-supplied names/e-mails in signatures; free-form identity strings in commits.
-- Trade-offs: forks have no in-repo record; CLI attribution is self-asserted; loginless API
-  principals are recorded as `reporoller-api`; repository admins can still rewrite history.
+- Trade-offs: forks have no in-repo record; CLI attribution is self-asserted and has no numeric ID;
+  loginless API principals are recorded as `reporoller-api`; repository admins can still rewrite
+  history. Underscore (Enterprise Managed User) logins are still rejected and recorded as
+  `unknown`.
 - Template files cannot forge the record: commit metadata is produced by RepoRoller after template
   processing.
 
@@ -76,6 +94,8 @@ trailers or name/e-mail delimiters.
 - Git notes / GitHub custom property: not cloned by default / extra permissions and mutable; may be
   added later as a complement.
 - Fail creation on invalid identity: turns metadata problems into outages; rejected.
+- A `Requested-via` trailer (API/CLI/Actions) to distinguish verified from self-asserted values:
+  not adopted; the documented trust model is sufficient for now.
 
 ## Implementation notes
 
