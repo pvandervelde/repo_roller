@@ -21,6 +21,7 @@ Interface specifications serve as:
 ### Domain Specifications
 
 - [**Repository Domain**](repository-domain.md) - Repository creation orchestration logic
+- [**Requester Attribution**](requester-attribution.md) - Requester trailers on the initial commit (ADR-012)
 - [**Configuration Domain**](configuration-interfaces.md) - Template and settings management
 - [**Template Processing**](template-interfaces.md) - Template fetching and variable substitution
 - [**Template Loading**](template-loading.md) - Template configuration loading with caching (Task 3.0)

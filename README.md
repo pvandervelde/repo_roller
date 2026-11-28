@@ -7,6 +7,7 @@ A GitHub app that creates new repositories from templates or as empty repositori
 - **Template-based Creation**: Create repositories from template repositories with variable substitution
 - **Empty Repositories**: Create empty repositories for code migration and custom structures
 - **Custom Initialization**: Create repositories with just README.md and/or .gitignore
+- **Requester Attribution**: The initial commit records who requested the repository (`Requested-by` and `Created-with` trailers); the CLI accepts `--requested-by <LOGIN>`
 - **Configuration Hierarchy**: Four-level configuration (Template → Team → Type → Global)
 - **Organization-wide Policies**: Enforce security and branch protection across all repositories
 - **Multiple Interfaces**: CLI, REST API, and MCP server support
