@@ -429,6 +429,36 @@ sequence:
      sufficient; the explicit ready-for-review call exists for templates/API
      versions that default PRs to draft).
 
+### Git transfer limits (mirror and source-only operations)
+
+`mirror_clone`, `mirror_push` and `shallow_clone_working_tree` (`git.rs`) are
+bounded by `GitTransferLimits` (default: 600 s wall-clock, 2 GiB), mitigating
+resource exhaustion (threat T5.1, issue #347). See ADR-013.
+
+- **Fetch/clone:** aborted from libgit2's transfer-progress and sideband
+  callbacks once the deadline passes or received bytes exceed the cap. The two
+  fetches in `mirror_clone` share one deadline and byte budget. A violation
+  returns `SystemError::GitOperation` whose reason names "timeout" or
+  "size limit"; temp directories are dropped.
+- **Push:** libgit2 push callbacks cannot abort an upload, so the cap is a
+  pre-flight check of the mirror's whole `objects/` directory. This is a
+  deliberately conservative upper bound (it includes loose objects and
+  redundant packs) and can reject pushes that would have fit. The deadline is
+  checked in the negotiation and sideband callbacks.
+- **Callback-only enforcement:** deadlines are evaluated only when a callback
+  fires. A stalled connection is bounded by the libgit2 connect (30 s) and read
+  (120 s) timeouts, which are process-global and applied once before the first
+  transfer (including `push_to_origin`). A server that sends data just inside
+  the read timeout can therefore exceed the 600 s deadline.
+- **Size semantics:** the cap counts compressed bytes on the wire, not the
+  unpacked size on disk. Delta resolution and checkout are not bounded.
+- **Push refspecs:** libgit2 does not expand `+refs/*:refs/*` on push, so one
+  explicit refspec is built per direct ref. `refs/pull/*` and symbolic refs are
+  skipped, refs with non-UTF-8 names are skipped with a warning, and more than
+  50 000 refs is rejected.
+- **Not yet configurable:** callers use the defaults; plumbing the limits
+  through configuration is a follow-up.
+
 ### Testability seam (required for unit-level capability/designation gate tests)
 
 `create_github_repository`, `create_repository_inner`, and their helpers

@@ -703,6 +703,9 @@ pub fn push_to_origin(
         "Starting git push operation to origin: {} (branch: {})",
         repo_url, branch_name
     );
+    // Apply the process-wide libgit2 timeouts before any transfer starts so
+    // they are never changed while another transfer is in flight.
+    ensure_server_timeouts();
     debug!(
         "Using authentication token ({} characters)",
         access_token.len()
@@ -1030,11 +1033,23 @@ pub fn mirror_push(
 /// fetched by an all-refs mirror fetch but must not be pushed back.
 const HIDDEN_REF_PREFIXES: [&str; 1] = ["refs/pull/"];
 
+/// Maximum number of refspecs a single mirror push will enumerate. A source
+/// with more refs than this is rejected rather than building an unbounded
+/// refspec list in memory.
+const MAX_MIRROR_REFSPECS: usize = 50_000;
+
 /// Builds one explicit force refspec per direct ref in `repo`.
 ///
 /// libgit2's push does not expand glob refspecs (`+refs/*:refs/*` fails with
 /// "not a valid reference 'refs/*'"), so the mirror refspec set must be
-/// enumerated. Symbolic refs and hidden namespaces are skipped.
+/// enumerated. Symbolic refs and hidden namespaces are skipped; refs whose
+/// names are not valid UTF-8 are skipped with a warning because they cannot be
+/// expressed as a refspec string (the mirror will be incomplete).
+///
+/// # Errors
+///
+/// Returns a `git2::Error` if refs cannot be read or if more than
+/// [`MAX_MIRROR_REFSPECS`] refs would be pushed.
 fn mirror_push_refspecs(repo: &Repository) -> Result<Vec<String>, git2::Error> {
     let mut refspecs = Vec::new();
     for reference in repo.references()? {
@@ -1043,10 +1058,19 @@ fn mirror_push_refspecs(repo: &Repository) -> Result<Vec<String>, git2::Error> {
             continue;
         }
         let Ok(name) = reference.name() else {
+            warn!(
+                "Skipping ref with non-UTF-8 name during mirror push: {}",
+                String::from_utf8_lossy(reference.name_bytes())
+            );
             continue;
         };
         if !name.starts_with("refs/") || HIDDEN_REF_PREFIXES.iter().any(|p| name.starts_with(p)) {
             continue;
+        }
+        if refspecs.len() >= MAX_MIRROR_REFSPECS {
+            return Err(git2::Error::from_str(&format!(
+                "source repository has more than {MAX_MIRROR_REFSPECS} refs; refusing to mirror-push"
+            )));
         }
         refspecs.push(format!("+{name}:{name}"));
     }
@@ -1412,7 +1436,7 @@ fn copy_dir_contents(source: &std::path::Path, dest: &std::path::Path) -> Result
 /// assert_eq!(limits.max_transfer_bytes, 2 * 1024 * 1024 * 1024);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GitTransferLimits {
+pub(crate) struct GitTransferLimits {
     /// Maximum wall-clock duration of a single transfer.
     pub timeout: std::time::Duration,
     /// Maximum number of bytes received or sent by a single transfer.
@@ -1431,7 +1455,7 @@ impl Default for GitTransferLimits {
 
 /// Which limit a transfer exceeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransferLimitViolation {
+pub(crate) enum TransferLimitViolation {
     /// The deadline was reached.
     Timeout {
         /// The configured timeout.
@@ -1486,7 +1510,7 @@ impl GitTransferLimits {
 /// Tracks a running transfer against [`GitTransferLimits`], measuring
 /// elapsed time from construction.
 #[derive(Debug, Clone, Copy)]
-pub struct TransferLimitChecker {
+pub(crate) struct TransferLimitChecker {
     limits: GitTransferLimits,
     started: std::time::Instant,
 }
@@ -1604,13 +1628,12 @@ impl TransferGuard {
         callbacks
     }
 
-    /// Credentials plus deadline enforcement for push operations. Uploaded
-    /// bytes are tracked for accounting only; see [`mirror_push_with_limits`].
+    /// Credentials plus deadline enforcement for push operations. Upload size
+    /// is not tracked here because libgit2 push progress callbacks cannot
+    /// abort a transfer; the size cap is enforced by a pre-flight check in
+    /// [`mirror_push_with_limits`].
     fn push_callbacks<'a>(&'a self, access_token: &str) -> git2::RemoteCallbacks<'a> {
         let mut callbacks = installation_token_credential_callbacks(access_token);
-        callbacks.push_transfer_progress(move |_current, _total, bytes| {
-            self.phase_bytes.set(bytes as u64);
-        });
         callbacks.sideband_progress(move |_| self.on_tick());
         callbacks.push_negotiation(move |_updates| {
             self.check_bytes(self.total_bytes())
