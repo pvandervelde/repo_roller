@@ -35,6 +35,7 @@ Write an ADR for decisions that:
 - [ADR-009: Backend JWT for API User Authentication](ADR-009-backend-jwt-for-api-authentication.md) - Token exchange issuing short-lived backend-signed JWTs
 - [ADR-010: Fork and Mirror Repository Creation](ADR-010-fork-and-mirror-repository-creation.md) - Template self-declaration, fail-closed source-owner allow-list, and settings-only vs content-contributing templates by mode
 - [ADR-011: In-Process API Rate Limiting](ADR-011-in-process-api-rate-limiting.md) - Per-process fixed-window limiters, connection-IP-only client keying, signed `pid` principal keying, key cap and fail-closed token limiter
+- [ADR-012: Record the Requesting User in the Initial Commit](ADR-012-record-requester-in-initial-commit.md) - `Requested-by` trailer on RepoRoller-signed commits, validated login-only identity, noreply e-mail
 
 ## Related Documentation
 

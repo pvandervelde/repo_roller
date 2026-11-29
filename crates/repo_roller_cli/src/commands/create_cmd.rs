@@ -24,10 +24,10 @@ use keyring::Entry;
 use repo_roller_core::{
     permissions::AccessLevel, ContentStrategy, CreationMode, OrganizationName, RepoRollerResult,
     RepositoryCreationRequest, RepositoryCreationRequestBuilder, RepositoryCreationResult,
-    RepositoryName, SourceRepositoryReference, TemplateName,
+    RepositoryName, RepositoryRequester, SourceRepositoryReference, TemplateName,
 };
 use std::{collections::HashMap, fs, future::Future};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 #[cfg(test)]
 #[path = "create_cmd_tests.rs"]
@@ -36,6 +36,10 @@ mod create_cmd_tests;
 #[cfg(test)]
 #[path = "create_cmd_fork_mirror_tests.rs"]
 mod create_cmd_fork_mirror_tests;
+
+#[cfg(test)]
+#[path = "create_cmd_requester_tests.rs"]
+mod create_cmd_requester_tests;
 
 /// Loads CLI-specific configuration from a user-provided config file.
 ///
@@ -221,7 +225,59 @@ pub struct CreateArgs {
     /// Without it, only current file contents are mirrored via a PR (source-only mirror).
     #[arg(long, requires = "mirror_from")]
     pub mirror_history: bool,
+
+    /// GitHub login recorded as the requester in the initial commit (ADR-012).
+    ///
+    /// Precedence: this flag, then the `GITHUB_ACTOR` environment variable,
+    /// then `reporoller-cli`. An invalid value given here is an error; an invalid
+    /// `GITHUB_ACTOR` only logs a warning and falls back to `reporoller-cli`.
+    /// The value is self-asserted.
+    #[arg(long, value_name = "LOGIN")]
+    pub requested_by: Option<String>,
 }
+
+/// Resolves the requester login for the CLI (ADR-012): `flag` first, then
+/// `github_actor` (the `GITHUB_ACTOR` value), then `reporoller-cli`.
+///
+/// # Errors
+///
+/// Returns [`Error::InvalidArguments`] only if an explicit `flag` is not a valid
+/// GitHub login (an empty `flag` is invalid). The error message never echoes the
+/// rejected value.
+///
+/// `GITHUB_ACTOR` is ambient (set by the CI runner, not typed by the user), so an
+/// invalid value never fails the command: a warning is logged (without the raw
+/// value) and the default `reporoller-cli` is used. An empty or whitespace-only
+/// `github_actor` is treated as unset.
+pub(crate) fn resolve_requested_by(
+    flag: Option<&str>,
+    github_actor: Option<&str>,
+) -> Result<String, Error> {
+    if let Some(value) = flag {
+        RepositoryRequester::new(value).map_err(|e| {
+            Error::InvalidArguments(format!(
+                "Invalid requester login from --requested-by: {e}. Expected a GitHub login (1-39 letters, digits, underscores or single hyphens, not starting or ending with a hyphen, optionally ending in [bot])"
+            ))
+        })?;
+        return Ok(value.to_string());
+    }
+
+    if let Some(actor) = github_actor.filter(|actor| !actor.trim().is_empty()) {
+        match RepositoryRequester::new(actor) {
+            Ok(_) => return Ok(actor.to_string()),
+            Err(e) => warn!(
+                error = %e,
+                fallback = DEFAULT_REQUESTER,
+                "GITHUB_ACTOR is not a valid GitHub login; using the default requester instead"
+            ),
+        }
+    }
+
+    Ok(DEFAULT_REQUESTER.to_string())
+}
+
+/// Requester recorded when neither `--requested-by` nor `GITHUB_ACTOR` is set.
+const DEFAULT_REQUESTER: &str = "reporoller-cli";
 
 /// Creates a repository using the default application configuration and authentication.
 ///
@@ -629,10 +685,12 @@ where
 
     builder = builder.teams(teams).collaborators(collaborators);
 
-    // CLI acts as the "reporoller-cli" service actor. Determining the
-    // specific human user behind an installation token requires an additional
-    // GitHub API call (/user) which is not yet wired for the CLI path.
-    builder = builder.actor("reporoller-cli".to_string());
+    // The requester is self-asserted: --requested-by, then GITHUB_ACTOR, then
+    // the "reporoller-cli" service actor (ADR-012). Validated before any
+    // repository creation is attempted.
+    let github_actor = std::env::var("GITHUB_ACTOR").ok();
+    let requested_by = resolve_requested_by(options.requested_by, github_actor.as_deref())?;
+    builder = builder.actor(requested_by);
 
     let req = builder.build();
 
@@ -672,9 +730,17 @@ pub struct CreateCommandOptions<'a> {
     pub mirror_from: &'a Option<String>,
     /// Whether to preserve full commit history for a mirror (`--mirror-history`).
     pub mirror_history: bool,
+    /// Requester login from `--requested-by` (see [`resolve_requested_by`]).
+    pub requested_by: Option<&'a str>,
 }
 
 impl<'a> CreateCommandOptions<'a> {
+    /// Sets the `--requested-by` value.
+    pub fn with_requested_by(mut self, requested_by: Option<&'a str>) -> Self {
+        self.requested_by = requested_by;
+        self
+    }
+
     /// Creates new CreateCommandOptions from individual CLI arguments.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -704,6 +770,7 @@ impl<'a> CreateCommandOptions<'a> {
             fork_from,
             mirror_from,
             mirror_history,
+            requested_by: None,
         }
     }
 }

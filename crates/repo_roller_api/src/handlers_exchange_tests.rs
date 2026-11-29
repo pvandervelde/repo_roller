@@ -294,3 +294,12 @@ async fn exchange_with_non_bearer_scheme_returns_401_without_calling_github() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn exchange_with_resolvable_login_issues_jwt_with_uid_from_user_response() {
+    let server = MockServer::start().await;
+    mock_rate_limit_ok(&server, 1).await;
+    mock_user_ok(&server, "octo-Cat", 1).await;
+    let (_, body) = exchange(&server, Some(&bearer())).await;
+    assert_eq!(claims_of(&issued_token(&body))["uid"], 4242);
+}

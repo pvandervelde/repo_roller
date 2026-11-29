@@ -22,6 +22,7 @@ fn ctx_login(login: &str) -> AuthContext {
     AuthContext {
         user_login: Some(login.to_string()),
         principal_id: None,
+        user_id: None,
     }
 }
 
@@ -29,6 +30,7 @@ fn ctx_none() -> AuthContext {
     AuthContext {
         user_login: None,
         principal_id: None,
+        user_id: None,
     }
 }
 
@@ -236,6 +238,7 @@ async fn empty_login_and_empty_pid_context_is_missing_principal() {
     let ctx = AuthContext {
         user_login: Some(String::new()),
         principal_id: Some(String::new()),
+        user_id: None,
     };
     let router = any_router(state, Some(ctx), Arc::new(AtomicUsize::new(0)));
     let resp = router.clone().oneshot(req(&Method::POST)).await.unwrap();
@@ -290,12 +293,14 @@ fn a_real_login_named_unknown_has_its_own_key_distinct_from_any_principal_id() {
     let login = principal_key(&AuthContext {
         user_login: Some("unknown".into()),
         principal_id: None,
+        user_id: None,
     });
     assert_eq!(login.as_deref(), Some("login:unknown"));
     for pid in ["unknown", "login:unknown", "0123456789abcdef"] {
         let p = principal_key(&AuthContext {
             user_login: None,
             principal_id: Some(pid.into()),
+            user_id: None,
         });
         assert_ne!(p, login, "pid {pid:?} collides with login:unknown");
     }

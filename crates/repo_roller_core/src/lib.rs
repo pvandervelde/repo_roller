@@ -114,6 +114,9 @@ mod errors;
 // Git operations module
 mod git;
 
+mod requester;
+pub use requester::{commit_message_with_attribution, RepositoryRequester};
+
 // Configuration resolution and application module
 mod configuration;
 
@@ -320,6 +323,21 @@ impl From<DateTime<Utc>> for Timestamp {
     fn from(dt: DateTime<Utc>) -> Self {
         Self::from_datetime(dt)
     }
+}
+
+/// Commit message for the mirror review-branch snapshot commit (ADR-012).
+///
+/// Subject is `Mirror contents of <owner>/<repo>`, followed by the requester
+/// attribution trailers.
+pub(crate) fn mirror_snapshot_commit_message(
+    source_owner: &str,
+    source_name: &str,
+    requester: &RepositoryRequester,
+) -> String {
+    commit_message_with_attribution(
+        &format!("Mirror contents of {source_owner}/{source_name}"),
+        requester,
+    )
 }
 
 #[cfg(test)]
@@ -1116,6 +1134,7 @@ async fn initialize_git_repository(
     installation_repo_client: &dyn RepositoryClient,
     organization: &str,
     allow_empty_commit: bool,
+    requester: &RepositoryRequester,
 ) -> RepoRollerResult<String> {
     info!(
         "Getting organization default branch setting for: {}",
@@ -1149,14 +1168,13 @@ async fn initialize_git_repository(
         "Committing initial changes (allow_empty: {})",
         allow_empty_commit
     );
-    git::commit_all_changes(local_repo_path, "Initial commit", allow_empty_commit).map_err(
-        |e| {
-            error!("Failed to commit changes: {}", e);
-            RepoRollerError::System(SystemError::Internal {
-                reason: format!("Failed to commit changes: {}", e),
-            })
-        },
-    )?;
+    let message = commit_message_with_attribution("Initial commit", requester);
+    git::commit_all_changes(local_repo_path, &message, allow_empty_commit).map_err(|e| {
+        error!("Failed to commit changes: {}", e);
+        RepoRollerError::System(SystemError::Internal {
+            reason: format!("Failed to commit changes: {}", e),
+        })
+    })?;
 
     Ok(default_branch)
 }
@@ -1842,6 +1860,7 @@ async fn create_standard_repository(
         &*clients.installation_repo_client,
         request.owner.as_ref(),
         allow_empty_commit,
+        &request.requester(),
     )
     .await?;
 
@@ -2057,6 +2076,10 @@ async fn create_source_only_mirror_repository(
         source.owner, source.name, request.owner, request.name
     );
 
+    // Derived once: an invalid actor logs a warning, which must appear once per
+    // creation, and both commits must record the same requester.
+    let requester = request.requester();
+
     let visibility_decision = resolve_repository_visibility(
         request,
         template,
@@ -2088,6 +2111,7 @@ async fn create_source_only_mirror_repository(
         &*clients.installation_repo_client,
         request.owner.as_ref(),
         allow_empty_commit,
+        &requester,
     )
     .await?;
 
@@ -2120,7 +2144,11 @@ async fn create_source_only_mirror_repository(
         &default_branch,
         &mirror_branch,
         source_snapshot_dir.path(),
-        &format!("Mirror contents of {}/{}", source.owner, source.name),
+        &mirror_snapshot_commit_message(
+            source.owner.as_ref(),
+            source.name.as_ref(),
+            &requester,
+        ),
     )
     .map_err(RepoRollerError::System)?;
 

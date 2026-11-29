@@ -35,6 +35,7 @@ repo-roller create --org <ORGANIZATION> --repo <NAME> [OPTIONS]
 | `--repository-type <TYPE>` | string | No | — | Repository type name for applying type-level configuration (e.g. `library`, `service`) |
 | `--team <TEAM>` | string | No | — | Team slug for applying team-level configuration |
 | `--variables <JSON>` | string | No | — | JSON object of template variable values, e.g. `'{"service_name":"my-svc"}'`. Only valid with `--template`. |
+| `--requested-by <LOGIN>` | string | No | `$GITHUB_ACTOR`, else `reporoller-cli` | GitHub login recorded as the requester in the repository's initial commit. See [Requester attribution](#requester-attribution). |
 | `--format <FMT>` | string | No | `pretty` | Output format: `pretty` or `json` |
 
 ## Content strategies
@@ -73,6 +74,70 @@ legitimately creates an independently-named repository and is unaffected. See
 [Configure fork and mirror repository creation](../../how-to/configure/fork-and-mirror-creation.md)
 for the full picture, including the tracking issue for removing this constraint by
 construction.
+
+## Requester attribution
+
+Every repository RepoRoller creates records who asked for it. The initial commit carries
+two trailers in its message:
+
+```text
+Initial commit
+
+Requested-by: octocat <octocat@users.noreply.github.com>
+Created-with: RepoRoller
+```
+
+The e-mail is always a GitHub noreply address. The CLI does not know your numeric GitHub
+user ID, so it uses the plain `<login>@users.noreply.github.com` form. Repositories created
+through the REST API use the ID-qualified form `<id>+<login>@users.noreply.github.com`
+whenever the numeric ID is known, which stays tied to the account even if the login is
+later reused by someone else.
+
+The commit author and committer remain `RepoRoller`. Mirror creation without
+`--mirror-history` records the same trailers on the snapshot commit pushed to the review
+branch. Forks (`--fork-from`) and full-history mirrors (`--mirror-history`) do not create
+a RepoRoller commit, so they carry no trailer.
+
+### Choosing the requester
+
+The CLI resolves the requester login in this order:
+
+1. `--requested-by <LOGIN>`
+2. The `GITHUB_ACTOR` environment variable (set automatically in GitHub Actions)
+3. The fixed value `reporoller-cli`
+
+An empty or whitespace-only `GITHUB_ACTOR` is ignored. The value must be a valid GitHub
+login: 1 to 39 letters, digits, hyphens or underscores, not starting or ending with a hyphen
+and with no two hyphens next to each other, optionally followed by `[bot]` (for example
+`octocat`, `alice_acme` for an Enterprise Managed User, or `dependabot[bot]`). Underscores
+are allowed anywhere in the login.
+
+An invalid `--requested-by` value (including an empty one) makes the command fail with an
+invalid-arguments error before any repository is created, even if `GITHUB_ACTOR` is valid.
+The error does not echo the rejected value. An invalid `GITHUB_ACTOR` never fails the
+command: because the environment variable is not typed by you, RepoRoller logs a warning
+(without the value) and records `reporoller-cli` instead.
+
+### Auditing who requested a repository
+
+```bash
+git clone https://github.com/myorg/my-repo && cd my-repo
+git log --reverse --format='%(trailers:key=Requested-by,valueonly)' | head -1
+```
+
+If RepoRoller could not determine the requester, the trailer reads `Requested-by: unknown`
+(with no e-mail part).
+
+### Limitations
+
+- **The CLI value is self-asserted.** `--requested-by` and `GITHUB_ACTOR` are not verified
+  against GitHub, so anyone able to run the CLI can name any login. Treat the trailer as
+  an audit aid, not proof of identity. Requests made through the REST API record the
+  authenticated principal automatically and cannot be overridden by the caller.
+- **The trailer is only as durable as the commit.** Anyone with write access can later
+  rewrite history, and squashing or rebasing can drop the message. It is recorded once at
+  creation and is not updated.
+- Repositories created before this feature have no trailer.
 
 ## Examples
 

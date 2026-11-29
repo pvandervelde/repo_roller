@@ -181,7 +181,8 @@ pub async fn create_repository(
     Json(request): Json<CreateRepositoryRequest>,
 ) -> Result<(axum::http::StatusCode, Json<CreateRepositoryResponse>), ApiError> {
     use crate::translation::{
-        domain_repository_creation_result_to_http, http_create_repository_request_to_domain,
+        domain_repository_creation_result_to_http,
+        http_create_repository_request_to_domain_with_actor,
     };
 
     // Set the actor identity from the authenticated user, falling back to the
@@ -195,8 +196,14 @@ pub async fn create_repository(
     // Translate HTTP request to domain request (includes validation).
     // actor_login is passed directly so the builder sets it, keeping all
     // construction through a single code path.
-    let domain_request =
-        http_create_repository_request_to_domain(request.clone(), actor_login.clone())?;
+    // The numeric GitHub user ID (JWT `uid` claim) is only meaningful together
+    // with a real login, so it is not forwarded for the service-level fallback.
+    let actor_id = auth.user_login.as_ref().and(auth.user_id);
+    let domain_request = http_create_repository_request_to_domain_with_actor(
+        request.clone(),
+        actor_login.clone(),
+        actor_id,
+    )?;
 
     // Mint an installation token for the target organisation.
     // Using the App credentials stored in AppState ensures repository creation
@@ -1372,8 +1379,8 @@ pub async fn exchange_github_token(
     headers: axum::http::HeaderMap,
 ) -> Result<Json<TokenExchangeResponse>, crate::middleware::AuthError> {
     use crate::middleware::{
-        extract_bearer_token, generate_backend_jwt, generate_loginless_backend_jwt,
-        principal_id_for_token, try_get_user_login, validate_github_token, JWT_EXPIRY_SECS,
+        extract_bearer_token, generate_backend_jwt_with_uid, generate_loginless_backend_jwt,
+        principal_id_for_token, try_get_user_identity, validate_github_token, JWT_EXPIRY_SECS,
     };
     use secrecy::ExposeSecret;
 
@@ -1398,11 +1405,16 @@ pub async fn exchange_github_token(
     // normal frontend path), GET /user succeeds because validate_github_token
     // (GET /rate_limit) ran first and would have rejected any expired token,
     // making a transient failure here very unlikely.
-    let token = match try_get_user_login(&github_token, state.github_api_base_url.as_deref()).await
+    let token = match try_get_user_identity(&github_token, state.github_api_base_url.as_deref())
+        .await
     {
-        Some(user_login) => {
+        Some((user_login, user_id)) => {
             tracing::info!(user_login = %user_login, "Issuing backend JWT after GitHub token exchange");
-            generate_backend_jwt(&user_login, state.jwt_secret.expose_secret())?
+            generate_backend_jwt_with_uid(
+                &user_login,
+                Some(user_id),
+                state.jwt_secret.expose_secret(),
+            )?
         }
         None => {
             tracing::info!(

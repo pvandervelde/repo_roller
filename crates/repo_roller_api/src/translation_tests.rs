@@ -931,3 +931,51 @@ fn test_fixed_policy_violation_error_maps_to_4xx_not_500() {
     let status = err.into_response().status();
     assert!(status.is_client_error(), "expected 4xx, got {status}");
 }
+
+fn empty_strategy_http_request() -> CreateRepositoryRequest {
+    CreateRepositoryRequest {
+        organization: "myorg".to_string(),
+        name: "my-repo".to_string(),
+        template: None,
+        visibility: None,
+        team: None,
+        repository_type: None,
+        variables: HashMap::new(),
+        content_strategy: repo_roller_core::ContentStrategy::Empty,
+        teams: HashMap::new(),
+        collaborators: HashMap::new(),
+        creation_mode: None,
+    }
+}
+
+/// The actor id is carried into the domain request and drives the requester e-mail form.
+#[test]
+fn test_http_to_domain_with_actor_sets_actor_id() {
+    let domain_req = http_create_repository_request_to_domain_with_actor(
+        empty_strategy_http_request(),
+        "alice".to_string(),
+        Some(4242),
+    )
+    .unwrap();
+    assert_eq!(domain_req.actor_login, "alice");
+    assert_eq!(domain_req.actor_id, Some(4242));
+    assert_eq!(
+        domain_req.requester().noreply_email().as_deref(),
+        Some("4242+alice@users.noreply.github.com")
+    );
+}
+
+/// Without an id the plain form is used and the legacy entry point sets no id.
+#[test]
+fn test_http_to_domain_without_actor_id_uses_plain_noreply_form() {
+    let domain_req = http_create_repository_request_to_domain(
+        empty_strategy_http_request(),
+        "alice".to_string(),
+    )
+    .unwrap();
+    assert_eq!(domain_req.actor_id, None);
+    assert_eq!(
+        domain_req.requester().noreply_email().as_deref(),
+        Some("alice@users.noreply.github.com")
+    );
+}

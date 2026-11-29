@@ -34,6 +34,7 @@ fn ctx(login: Option<&str>, pid: Option<&str>) -> AuthContext {
     AuthContext {
         user_login: login.map(str::to_string),
         principal_id: pid.map(str::to_string),
+        user_id: None,
     }
 }
 

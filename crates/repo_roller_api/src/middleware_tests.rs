@@ -196,6 +196,7 @@ async fn test_expired_jwt_rejected() {
     let claims = Claims {
         sub: Some("alice".to_string()),
         pid: None,
+        uid: None,
         iat: past,
         exp: past + 3600,
     };

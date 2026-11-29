@@ -3253,3 +3253,131 @@ proptest::proptest! {
         proptest::prop_assert_eq!(&*log.lock().unwrap(), &["get_repository"]);
     }
 }
+
+// ============================================================================
+// Requester attribution wiring (ADR-012, #293)
+// ============================================================================
+
+mod requester_attribution_wiring {
+    use super::*;
+    use git2::Repository;
+
+    fn repo_client() -> ConfigurableMockRepoClient {
+        ConfigurableMockRepoClient::new(MockRepoClientConfig::with_org_token("test-org"))
+    }
+
+    fn head_message(dir: &TempDir) -> String {
+        let repo = Repository::open(dir.path()).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        commit.message().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn initialize_git_repository_records_requester_in_initial_commit() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        let requester = RepositoryRequester::new("alice").unwrap();
+
+        initialize_git_repository(&dir, &repo_client(), "test-org", false, &requester)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            head_message(&dir),
+            "Initial commit\n\nRequested-by: alice <alice@users.noreply.github.com>\nCreated-with: RepoRoller\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn initialize_git_repository_records_different_requester() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        let requester = RepositoryRequester::new("bob").unwrap();
+
+        initialize_git_repository(&dir, &repo_client(), "test-org", false, &requester)
+            .await
+            .unwrap();
+
+        assert!(head_message(&dir).contains("Requested-by: bob <bob@users.noreply.github.com>\n"));
+    }
+
+    #[tokio::test]
+    async fn initialize_git_repository_records_unknown_requester() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+
+        initialize_git_repository(
+            &dir,
+            &repo_client(),
+            "test-org",
+            false,
+            &RepositoryRequester::Unknown,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            head_message(&dir),
+            "Initial commit\n\nRequested-by: unknown\nCreated-with: RepoRoller\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn initialize_git_repository_empty_strategy_commit_still_carries_trailer() {
+        let dir = TempDir::new().unwrap();
+        let requester = RepositoryRequester::new("alice").unwrap();
+
+        initialize_git_repository(&dir, &repo_client(), "test-org", true, &requester)
+            .await
+            .unwrap();
+
+        assert!(head_message(&dir).contains("Requested-by: alice <alice@users.noreply.github.com>"));
+    }
+
+    #[tokio::test]
+    async fn initialize_git_repository_keeps_reporoller_author_and_committer() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        let requester = RepositoryRequester::new("alice").unwrap();
+
+        initialize_git_repository(&dir, &repo_client(), "test-org", false, &requester)
+            .await
+            .unwrap();
+
+        let repo = Repository::open(dir.path()).unwrap();
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(commit.author().name().unwrap(), "RepoRoller");
+        assert_eq!(commit.author().email().unwrap(), "repo-roller@example.com");
+        assert_eq!(commit.committer().name().unwrap(), "RepoRoller");
+        assert_eq!(
+            commit.committer().email().unwrap(),
+            "repo-roller@example.com"
+        );
+    }
+
+    #[test]
+    fn mirror_snapshot_commit_message_uses_mirror_subject_and_requester_trailer() {
+        let requester = RepositoryRequester::new("alice").unwrap();
+        assert_eq!(
+            mirror_snapshot_commit_message("octo", "src", &requester),
+            "Mirror contents of octo/src\n\nRequested-by: alice <alice@users.noreply.github.com>\nCreated-with: RepoRoller\n"
+        );
+    }
+
+    #[test]
+    fn mirror_snapshot_commit_message_for_unknown_requester() {
+        assert_eq!(
+            mirror_snapshot_commit_message("o", "r", &RepositoryRequester::Unknown),
+            "Mirror contents of o/r\n\nRequested-by: unknown\nCreated-with: RepoRoller\n"
+        );
+    }
+
+    #[test]
+    fn mirror_snapshot_commit_message_equals_generic_builder_output() {
+        let requester = RepositoryRequester::new("bob").unwrap();
+        assert_eq!(
+            mirror_snapshot_commit_message("a", "b", &requester),
+            commit_message_with_attribution("Mirror contents of a/b", &requester)
+        );
+    }
+}

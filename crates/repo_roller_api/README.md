@@ -216,8 +216,10 @@ Service Layer (Config/GitHub/Template)
 
 ```rust
 // HTTP → Domain translation with validation
-fn http_create_repository_request_to_domain(
-    http: CreateRepositoryRequest
+fn http_create_repository_request_to_domain_with_actor(
+    http: CreateRepositoryRequest,
+    actor_login: String,
+    actor_id: Option<u64>,
 ) -> Result<RepositoryCreationRequest, ApiError>
 
 // Domain → HTTP translation
@@ -437,7 +439,7 @@ See [Empty Repositories Guide](../repo_roller_cli/EMPTY_REPOSITORIES.md) for det
 
 **Implementation Details**:
 
-- Validates request via `http_create_repository_request_to_domain()`
+- Validates request via `http_create_repository_request_to_domain_with_actor()`, passing the authenticated login and (when known) numeric GitHub user ID that are recorded as the `Requested-by` trailer in the initial commit
 - Determines content provider based on `contentStrategy`
 - Creates authenticated GitHub client using installation token
 - Calls `repo_roller_core::create_repository()` for orchestration

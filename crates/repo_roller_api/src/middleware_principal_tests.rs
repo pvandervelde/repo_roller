@@ -18,6 +18,7 @@ async fn whoami(Extension(ctx): Extension<AuthContext>) -> Json<serde_json::Valu
     Json(serde_json::json!({
         "user_login": ctx.user_login,
         "principal_id": ctx.principal_id,
+        "user_id": ctx.user_id,
     }))
 }
 
@@ -386,4 +387,78 @@ async fn missing_principal_response_does_not_leak_secret_or_claim_names() {
     assert!(!text.contains(crate::TEST_JWT_SECRET));
     assert!(!text.contains("\"pid\""));
     assert!(!text.contains("\"sub\""));
+}
+
+#[test]
+fn jwt_with_uid_carries_the_uid_claim() {
+    let t = generate_backend_jwt_with_uid("bob", Some(4242), crate::TEST_JWT_SECRET).unwrap();
+    let claims = validate_backend_jwt(&t, crate::TEST_JWT_SECRET).unwrap();
+    assert_eq!(claims.uid, Some(4242));
+    assert_eq!(claims.sub.as_deref(), Some("bob"));
+    assert_eq!(payload(&t)["uid"], 4242);
+}
+
+#[test]
+fn jwt_without_uid_has_no_uid_claim_and_still_validates() {
+    let t = generate_backend_jwt("bob", crate::TEST_JWT_SECRET).unwrap();
+    let claims = validate_backend_jwt(&t, crate::TEST_JWT_SECRET).unwrap();
+    assert_eq!(claims.uid, None);
+    assert!(
+        payload(&t).get("uid").is_none(),
+        "uid must not be serialized when absent"
+    );
+}
+
+#[test]
+fn jwt_with_none_uid_is_identical_in_shape_to_legacy_jwt() {
+    let t = generate_backend_jwt_with_uid("bob", None, crate::TEST_JWT_SECRET).unwrap();
+    assert!(payload(&t).get("uid").is_none());
+}
+
+#[test]
+fn legacy_token_payload_without_uid_deserializes() {
+    let claims: Claims =
+        serde_json::from_str(r#"{"sub":"bob","iat":1,"exp":2}"#).expect("legacy claims");
+    assert_eq!(claims.uid, None);
+}
+
+#[tokio::test]
+async fn auth_middleware_exposes_uid_as_user_id() {
+    let t = generate_backend_jwt_with_uid("bob", Some(4242), crate::TEST_JWT_SECRET).unwrap();
+    let v = identify(&t).await;
+    assert_eq!(v["user_login"], "bob");
+    assert_eq!(v["user_id"], 4242);
+}
+
+#[tokio::test]
+async fn auth_middleware_user_id_is_none_for_legacy_token() {
+    let t = generate_backend_jwt("bob", crate::TEST_JWT_SECRET).unwrap();
+    let v = identify(&t).await;
+    assert!(v["user_id"].is_null());
+}
+
+#[tokio::test]
+async fn auth_middleware_treats_zero_uid_as_absent() {
+    let t = generate_backend_jwt_with_uid("bob", Some(0), crate::TEST_JWT_SECRET).unwrap();
+    let v = identify(&t).await;
+    assert!(v["user_id"].is_null(), "{v}");
+}
+
+#[tokio::test]
+async fn auth_middleware_ignores_uid_on_loginless_principal() {
+    let key = jsonwebtoken::EncodingKey::from_secret(crate::TEST_JWT_SECRET.as_bytes()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as usize;
+    let claims = Claims {
+        sub: None,
+        pid: Some("inst-42".to_string()),
+        uid: Some(7),
+        iat: now,
+        exp: now + 3600,
+    };
+    let t = jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key).unwrap();
+    let v = identify(&t).await;
+    assert!(v["user_id"].is_null(), "{v}");
 }

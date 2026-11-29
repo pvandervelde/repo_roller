@@ -126,6 +126,23 @@ jobs:
           echo "repo_url=$(jq -r '.repository.url' result.json)" >> "$GITHUB_OUTPUT"
 ```
 
+## Record who requested the repository
+
+RepoRoller adds a `Requested-by` trailer to the initial commit of each repository it
+creates. In GitHub Actions the CLI picks up the workflow's `GITHUB_ACTOR` automatically.
+Elsewhere, pass the login explicitly:
+
+```bash
+repo-roller create --org myorg --repo my-repo --template rust-service \
+  --requested-by octocat
+```
+
+Without the flag or `GITHUB_ACTOR`, the requester is recorded as `reporoller-cli`. An
+invalid `--requested-by` stops the command with an invalid-arguments error, whereas an
+invalid `GITHUB_ACTOR` only logs a warning and falls back to `reporoller-cli`. The
+value is self-asserted, not verified. See
+[Requester attribution](../../reference/cli/create.md#requester-attribution).
+
 ## Set GITHUB_TOKEN from environment
 
 The CLI reads the token from `GITHUB_TOKEN`. Set it before running commands:

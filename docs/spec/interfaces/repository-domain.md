@@ -32,6 +32,7 @@ pub struct RepositoryCreationRequest {
     pub teams: HashMap<String, AccessLevel>,
     pub collaborators: HashMap<String, AccessLevel>,
     pub actor_login: String,
+    pub actor_id: Option<u64>,
 }
 ```
 
@@ -41,6 +42,17 @@ optional fields. `template` may be absent for empty or custom-init content.
 `ContentStrategy` selects template, empty, or custom-init content generation.
 `CreationMode` selects the standard create flow, a GitHub fork, or a mirror;
 fork and mirror modes carry a `SourceRepositoryReference`.
+
+### Requester
+
+`actor_login` carries the login of the principal that requested creation (the
+authenticated principal for the API; `--requested-by`, `GITHUB_ACTOR`, or
+`reporoller-cli` for the CLI). `RepositoryCreationRequest::requester()` returns it as a
+`RepositoryRequester`: a validated login (with the numeric GitHub user ID from `actor_id`
+when known, which selects the ID-qualified noreply e-mail), or `Unknown` when the value is
+absent or fails validation. The requester is recorded as `Requested-by` / `Created-with` trailers on the
+initial commit and the mirror snapshot commit (not on forks). See
+[Requester Attribution](requester-attribution.md) and ADR-012.
 
 ## Result model
 
@@ -110,6 +122,7 @@ are logged and do not change a successful repository-creation result.
 ## Related Specifications
 
 - [Shared Types](shared-types.md) — Validated domain values
+- [Requester Attribution](requester-attribution.md) — Requester trailers on the initial commit
 - [Configuration Management](configuration-interfaces.md) — Configuration resolution
 - [GitHub Integration](github-interfaces.md) — GitHub API boundary
 - [Template Processing](template-interfaces.md) — Template file rendering

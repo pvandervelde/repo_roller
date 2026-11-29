@@ -623,6 +623,57 @@ Add to this whenever a reusable component becomes "the standard way".
   with `parse_source_repository_reference` above before constructing
   `CreationMode::Fork`/`CreationMode::Mirror`
 
+### Requester Attribution (#293)
+
+- **`repo_roller_core::RepositoryRequester`** — identity of the user who requested
+  repository creation (`User { login, id: Option<u64> }` or `Unknown`)
+  Location: `repo_roller_core/src/requester.rs`
+  Use when: Recording or displaying who asked for a repository; never build trailer
+  text from a raw login string
+  Notes: `new(login)` is strict (GitHub login whitelist `[A-Za-z0-9_-]`, 1-39 chars, underscores allowed anywhere for EMU logins, no leading/trailing `-` or `--`, optional `[bot]`) and returns
+  `ValidationError` without echoing the value; `with_github_id(login, id)` also records
+  the numeric GitHub user ID (0 = absent); `from_actor_login` / `from_actor(login, id)`
+  are lenient (invalid becomes `Unknown` with a warning). `login()`, `github_id()`,
+  `noreply_email()` (`<id>+<login>@users.noreply.github.com` when the id is known, else
+  `<login>@users.noreply.github.com`) and `Display` (`unknown` when absent). See ADR-012 and
+  `docs/spec/interfaces/requester-attribution.md`.
+
+- **`repo_roller_core::commit_message_with_attribution(subject, &requester)`** — pure,
+  total builder of a commit message with the `Requested-by` and `Created-with:
+  RepoRoller` trailers
+  Location: `repo_roller_core/src/requester.rs`
+  Use when: Writing any commit RepoRoller authors in a created repository (initial
+  commit, mirror review-branch snapshot). Forks create no commit.
+  Notes: Author/committer identity stays `RepoRoller`. Unknown requester renders
+  `Requested-by: unknown`. The subject is sanitised (control characters become single
+  spaces, trailing whitespace trimmed) so it cannot add lines or trailers.
+
+- **`RepositoryCreationRequest::requester()`** — returns the `RepositoryRequester`
+  derived from `actor_login` and `actor_id` (lenient)
+  Location: `repo_roller_core/src/requester.rs` (impl block), field in
+  `repo_roller_core/src/request.rs`
+  Use when: Core code needs the requester; do not read `actor_login` directly for
+  attribution
+  Notes: `actor_id: Option<u64>` (builder `.actor_id(u64)`) carries the numeric GitHub
+  user ID; the API sets it from the JWT `uid` claim (`AuthContext::user_id`), the CLI
+  leaves it `None`.
+
+- **`AuthContext::user_id` / JWT `uid` claim** — numeric GitHub user ID of the
+  authenticated API user (0 treated as absent)
+  Location: `repo_roller_api/src/middleware.rs` (`Claims::uid`,
+  `generate_backend_jwt_with_uid`, `try_get_user_identity`)
+  Use when: Needing the numeric ID of the caller; it is set at token exchange from the
+  GitHub `GET /user` `id` and forwarded to `RepositoryCreationRequest::actor_id` via
+  `http_create_repository_request_to_domain_with_actor`. Tokens without it stay valid.
+
+- **`resolve_requested_by(flag, github_actor)`** — CLI resolution of the requester
+  login: `--requested-by` > `GITHUB_ACTOR` > `reporoller-cli`
+  Location: `repo_roller_cli/src/commands/create_cmd.rs` (crate-private)
+  Use when: Wiring any new CLI path that creates repositories
+  Notes: Blank `GITHUB_ACTOR` is treated as unset; invalid value returns
+  `Error::InvalidArguments` before any creation call. CLI value is self-asserted; the
+  API uses the authenticated principal.
+
 ### API Rate Limiting (#284)
 
 - **`repo_roller_api::rate_limit::RateLimitConfig`** — rate-limit settings (`enabled`, `max_requests`, `window`)

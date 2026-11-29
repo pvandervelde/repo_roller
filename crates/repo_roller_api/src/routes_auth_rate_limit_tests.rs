@@ -801,6 +801,7 @@ async fn context_without_any_identifier_is_rejected_not_pooled() {
         Some(AuthContext {
             user_login: None,
             principal_id: None,
+            user_id: None,
         }),
         reached.clone(),
     );
@@ -838,6 +839,7 @@ async fn identifier_less_context_never_yields_429() {
         Some(AuthContext {
             user_login: None,
             principal_id: None,
+            user_id: None,
         }),
         Arc::new(AtomicBool::new(false)),
     );
@@ -855,6 +857,7 @@ async fn context_with_only_principal_id_is_limited_per_principal() {
         Some(AuthContext {
             user_login: None,
             principal_id: Some("inst-aaaaaaaaaaaaaaaa".to_string()),
+            user_id: None,
         }),
         reached.clone(),
     );

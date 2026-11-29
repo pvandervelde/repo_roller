@@ -138,7 +138,8 @@ async fn main() {
                 &args.fork_from,
                 &args.mirror_from,
                 args.mirror_history,
-            );
+            )
+            .with_requested_by(args.requested_by.as_deref());
             let result =
                 handle_create_command(options, &ask_user_for_value, create_repository).await;
 
