@@ -41,13 +41,14 @@ trailers or name/e-mail delimiters.
 3. The same trailer is added to the mirror review-branch snapshot commit. Fork creation makes no
    local commit (GitHub creates the fork), so no in-repository record exists for forks; this is a
    documented limitation. Fork attribution remains in RepoRoller logs and events.
-4. A new branded type `RepositoryRequester` in `repo_roller_core::requester` (enum
+4. A new branded type `RepositoryRequester` (private module `requester`, re-exported at the `repo_roller_core` crate root) (enum
    `User { login, id: Option<u64> }` / `Unknown`) validates the identity against GitHub login syntax (ASCII alphanumerics, hyphens and
-   underscores, 1-39 characters, optional `[bot]` suffix). Hyphens and underscores must be
-   internal and never adjacent to each other or themselves (no leading/trailing `-` or `_`, no
-   `--`, `__`, `-_`, `_-`); underscores admit GitHub Enterprise Managed User logins such as
-   `alice_acme` (`<handle>_<shortcode>`, 39 characters in total). It is a strict whitelist, so newlines, `<`,
-   `>`, spaces and control characters can never reach the commit message.
+   underscores, 1-39 characters, optional `[bot]` suffix). Hyphens must be internal and not
+   doubled (no leading/trailing `-`, no `--`); underscores are allowed in any position (leading,
+   trailing, consecutive) so GitHub Enterprise Managed User logins such as `alice_acme`
+   (`<handle>_<shortcode>`, 39 characters in total) are never rejected on shape. The character
+   allow-list `[A-Za-z0-9_-]` is the security boundary: it is a strict whitelist, so newlines,
+   `<`, `>`, spaces and control characters can never reach the commit message.
 5. The login and, when known, the numeric GitHub user ID are recorded; the e-mail is always a
    derived GitHub noreply address, never a real one. When the numeric ID is available the address
    is the ID-qualified form `<id>+<login>@users.noreply.github.com`; otherwise it falls back to the
@@ -63,8 +64,11 @@ trailers or name/e-mail delimiters.
 7. Identity sources: API = authenticated principal login (already wired via `actor_login`) and
    numeric ID (new optional `uid` JWT claim, set at token exchange from the `id` of the GitHub
    `GET /user` response; tokens without it keep working and use the plain form); CLI =
-   `--requested-by <login>` flag, else `GITHUB_ACTOR`, else `reporoller-cli`, validated at the CLI
-   edge with a clear error, with no ID (plain form). CLI values are self-asserted (the operator
+   `--requested-by <login>` flag, else `GITHUB_ACTOR`, else `reporoller-cli`, with no ID (plain
+   form). Only an explicit `--requested-by` is validated at the CLI edge and fails with a clear
+   error when invalid. `GITHUB_ACTOR` is ambient (set by the runner, not typed by the user), so an
+   invalid value must not block creation: the CLI logs a warning (never the raw value) and falls
+   back to `reporoller-cli`. CLI values are self-asserted (the operator
    runs the tool with their own credentials) and documented as such; API values are
    server-authenticated. A `uid` is only used together with a real login, never with the
    `reporoller-api` fallback.
@@ -82,9 +86,9 @@ trailers or name/e-mail delimiters.
 - Forbids: requester-supplied names/e-mails in signatures; free-form identity strings in commits.
 - Trade-offs: forks have no in-repo record; CLI attribution is self-asserted and has no numeric ID;
   loginless API principals are recorded as `reporoller-api`; repository admins can still rewrite
-  history. Enterprise Managed User logins (`alice_acme`) are accepted; the underscore rules
-  are slightly stricter than GitHub's, so an unusual login that GitHub allows but the rules
-  reject is recorded as `unknown`.
+  history. Enterprise Managed User logins (`alice_acme`) are accepted; underscores are allowed
+  anywhere, while the hyphen rules (no leading/trailing, no `--`) and the 39-character limit
+  still apply, so a login that GitHub allows but those rules reject is recorded as `unknown`.
 - Template files cannot forge the record: commit metadata is produced by RepoRoller after template
   processing.
 

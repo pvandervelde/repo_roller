@@ -1,6 +1,7 @@
 # Requester Attribution Interface
 
-See ADR-012. Module: `repo_roller_core::requester`.
+See ADR-012. Module: `requester` (private), with `RepositoryRequester` and
+`commit_message_with_attribution` re-exported at the `repo_roller_core` crate root.
 
 ## Types
 
@@ -42,9 +43,10 @@ impl RepositoryCreationRequest {
 
 - No trimming: surrounding whitespace is invalid.
 - Optional suffix `[bot]` (exact, lowercase) permitted once, at the end.
-- Remaining part: 1-39 characters of `[A-Za-z0-9_-]`, not starting or ending with `-` or `_`,
-  and containing none of `--`, `__`, `-_`, `_-`. Underscores admit Enterprise Managed User
-  logins such as `alice_acme`.
+- Remaining part: 1-39 characters of `[A-Za-z0-9_-]`, not starting or ending with `-`
+  and not containing `--`. Underscores are allowed in any position (leading, trailing,
+  consecutive) to admit Enterprise Managed User logins such as `alice_acme`; the
+  `[A-Za-z0-9_-]` allow-list is the security boundary.
 - Errors: `ValidationError::EmptyField`, `TooLong`, `InvalidFormat`. The error message must never
   echo the raw value.
 
@@ -74,7 +76,10 @@ Created-with: RepoRoller
 3. Logins containing `\n`, `\r`, `<`, `>`, space, NUL or other non-whitelisted characters are
    rejected by `new` and map to `Unknown` in `from_actor_login`.
 4. Mirror snapshot commit carries the same trailer; fork mode creates no commit.
-5. CLI: `--requested-by` > `GITHUB_ACTOR` > `reporoller-cli`; invalid value => `InvalidArguments`.
+5. CLI: `--requested-by` > `GITHUB_ACTOR` > `reporoller-cli`. An invalid explicit
+   `--requested-by` => `InvalidArguments` (even when `GITHUB_ACTOR` is valid). An invalid
+   `GITHUB_ACTOR` never fails: a `warn!` is logged (without the raw value) and the requester
+   falls back to `reporoller-cli`.
 6. API: the actor comes from the authenticated principal. The numeric id comes from the optional
    `uid` claim of the backend JWT (set at token exchange from the GitHub `GET /user` `id`), carried
    as `AuthContext::user_id` (0 treated as absent) into `RepositoryCreationRequest::actor_id`.

@@ -27,12 +27,13 @@ CLI gains a `--requested-by <LOGIN>` flag.
   `with_github_id`, lenient `from_actor_login` and `from_actor`),
   `commit_message_with_attribution`, `RepositoryCreationRequest::requester()`, and the
   `RepositoryCreationRequest::actor_id` field (builder `.actor_id(u64)`). Logins are validated against the GitHub
-  login format (including Enterprise Managed User logins such as `alice_acme`), so values containing newlines or other trailer-injection characters can
+  login format (underscores are allowed in any position, so Enterprise Managed User logins such as `alice_acme` are accepted), so values containing newlines or other trailer-injection characters can
   never reach the commit message; invalid values map to `unknown`.
 - CLI: `repo-roller create --requested-by <LOGIN>`. Precedence is the flag, then the
   `GITHUB_ACTOR` environment variable, then `reporoller-cli` (previously always
-  `reporoller-cli`). An invalid login fails with an invalid-arguments error before any
-  repository is created. The CLI value is self-asserted and not verified.
+  `reporoller-cli`). An invalid `--requested-by` fails with an invalid-arguments error
+  before any repository is created; an invalid `GITHUB_ACTOR` only logs a warning and falls
+  back to `reporoller-cli`. The CLI value is self-asserted and not verified.
 - REST API: the token exchange (`POST /api/v1/auth/token`) now adds an optional `uid`
   claim (the numeric ID from the GitHub `/user` response) to the backend JWT, exposed as
   `AuthContext::user_id` and recorded in the ID-qualified noreply e-mail. Tokens without
