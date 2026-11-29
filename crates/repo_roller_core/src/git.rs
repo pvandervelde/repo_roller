@@ -835,7 +835,7 @@ pub fn push_to_origin(
 /// fetch/push operation, mirroring the credential strategy already used by
 /// [`push_to_origin`] (GitHub App installation token as the password,
 /// `x-access-token` as the username).
-fn installation_token_credential_callbacks(access_token: &str) -> git2::RemoteCallbacks<'static> {
+fn installation_token_credential_callbacks<'a>(access_token: &str) -> git2::RemoteCallbacks<'a> {
     let mut callbacks = git2::RemoteCallbacks::new();
     let token = access_token.to_string(); // Clone for move into closure
 
@@ -913,23 +913,48 @@ fn installation_token_credential_callbacks(access_token: &str) -> git2::RemoteCa
 /// `source`'s, per
 /// docs/spec/interfaces/fork-mirror-operations.md §6.
 ///
+/// Applies [`GitTransferLimits::default`]; see [`mirror_clone_with_limits`].
+///
 /// # Errors
 ///
 /// Returns `SystemError::GitOperation` if the clone or the follow-up
-/// all-refs fetch fails (e.g. authentication failure, source not found).
+/// all-refs fetch fails (e.g. authentication failure, source not found) or
+/// exceeds the transfer limits.
 pub fn mirror_clone(
     source_url: url::Url,
     access_token: &str,
 ) -> Result<(TempDir, String), SystemError> {
+    mirror_clone_with_limits(source_url, access_token, GitTransferLimits::default())
+}
+
+/// [`mirror_clone`] with explicit [`GitTransferLimits`].
+///
+/// A single deadline and a single cumulative byte budget cover both the
+/// initial clone fetch and the follow-up all-refs fetch. When a limit is
+/// exceeded the transfer is aborted from the libgit2 progress callbacks, the
+/// temporary directory is dropped, and the returned error's `reason` states
+/// which limit was hit.
+///
+/// # Errors
+///
+/// Returns `SystemError::GitOperation` on any git failure or limit violation.
+pub fn mirror_clone_with_limits(
+    source_url: url::Url,
+    access_token: &str,
+    limits: GitTransferLimits,
+) -> Result<(TempDir, String), SystemError> {
     info!("Mirror-cloning source repository: {}", source_url);
+    ensure_server_timeouts();
 
     let temp_dir = TempDir::new().map_err(|e| SystemError::FileSystem {
         operation: "create temp dir for mirror clone".to_string(),
         reason: e.to_string(),
     })?;
 
+    let guard = TransferGuard::new(limits);
+
     let mut fetch_options = git2::FetchOptions::new();
-    fetch_options.remote_callbacks(installation_token_credential_callbacks(access_token));
+    fetch_options.remote_callbacks(guard.fetch_callbacks(access_token));
 
     let repo = git2::build::RepoBuilder::new()
         .bare(true)
@@ -937,17 +962,18 @@ pub fn mirror_clone(
         .clone(source_url.as_str(), temp_dir.path())
         .map_err(|e| {
             error!("Failed to mirror-clone source repository: {}", e);
-            SystemError::GitOperation {
-                operation: "mirror-clone source repository".to_string(),
-                reason: e.to_string(),
-            }
+            guard.git_error("mirror-clone source repository", &e)
         })?;
+
+    // The second fetch starts its own byte counter at zero; carry the first
+    // fetch's total forward so the cap applies to the whole operation.
+    guard.begin_next_phase();
 
     // `RepoBuilder::clone` fetches via the default branches/tags refspec; a
     // true mirror also needs every other ref. Re-fetch with the broader
     // mirror refspec to capture anything the default clone missed.
     let mut mirror_fetch_options = git2::FetchOptions::new();
-    mirror_fetch_options.remote_callbacks(installation_token_credential_callbacks(access_token));
+    mirror_fetch_options.remote_callbacks(guard.fetch_callbacks(access_token));
 
     let mut remote = repo
         .find_remote("origin")
@@ -959,10 +985,7 @@ pub fn mirror_clone(
         .fetch(&["+refs/*:refs/*"], Some(&mut mirror_fetch_options), None)
         .map_err(|e| {
             error!("Failed to fetch all refs for mirror: {}", e);
-            SystemError::GitOperation {
-                operation: "fetch all refs for mirror".to_string(),
-                reason: e.to_string(),
-            }
+            guard.git_error("fetch all refs for mirror", &e)
         })?;
 
     let default_branch = repo
@@ -983,19 +1006,120 @@ pub fn mirror_clone(
 /// [`mirror_clone`]) to `repo_url`, replicating every ref — analogous to
 /// `git push --mirror`.
 ///
+/// Applies [`GitTransferLimits::default`]; see [`mirror_push_with_limits`].
+///
 /// # Errors
 ///
 /// Returns `SystemError::GitOperation` if the repository cannot be opened,
-/// the push-target remote cannot be configured, or the push itself fails.
+/// the push-target remote cannot be configured, the push itself fails, or the
+/// transfer limits are exceeded.
 pub fn mirror_push(
     local_repo_path: &TempDir,
     repo_url: url::Url,
     access_token: &str,
 ) -> Result<(), SystemError> {
+    mirror_push_with_limits(
+        local_repo_path,
+        repo_url,
+        access_token,
+        GitTransferLimits::default(),
+    )
+}
+
+/// Ref namespaces that GitHub hides and refuses to update on push; they are
+/// fetched by an all-refs mirror fetch but must not be pushed back.
+const HIDDEN_REF_PREFIXES: [&str; 1] = ["refs/pull/"];
+
+/// Builds one explicit force refspec per direct ref in `repo`.
+///
+/// libgit2's push does not expand glob refspecs (`+refs/*:refs/*` fails with
+/// "not a valid reference 'refs/*'"), so the mirror refspec set must be
+/// enumerated. Symbolic refs and hidden namespaces are skipped.
+fn mirror_push_refspecs(repo: &Repository) -> Result<Vec<String>, git2::Error> {
+    let mut refspecs = Vec::new();
+    for reference in repo.references()? {
+        let reference = reference?;
+        if reference.kind() != Some(git2::ReferenceType::Direct) {
+            continue;
+        }
+        let Ok(name) = reference.name() else {
+            continue;
+        };
+        if !name.starts_with("refs/") || HIDDEN_REF_PREFIXES.iter().any(|p| name.starts_with(p)) {
+            continue;
+        }
+        refspecs.push(format!("+{name}:{name}"));
+    }
+    Ok(refspecs)
+}
+
+/// Total size in bytes of all files under `dir`, used as a pre-flight upper
+/// bound for the data a push will send.
+fn directory_size_bytes(dir: &std::path::Path) -> std::io::Result<u64> {
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            total = total.saturating_add(directory_size_bytes(&entry.path())?);
+        } else {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    Ok(total)
+}
+
+/// [`mirror_push`] with explicit [`GitTransferLimits`].
+///
+/// libgit2 cannot abort an upload from its push progress callbacks (they have
+/// no return value), so enforcement is layered:
+///
+/// 1. Pre-flight: the on-disk size of the mirror's object store (an upper
+///    bound for the pack that will be sent) is checked against the byte cap
+///    before any connection is made.
+/// 2. The deadline is checked in the push negotiation and sideband callbacks,
+///    which abort the push when it has passed.
+/// 3. libgit2 server connect/read timeouts (see [`ensure_server_timeouts`])
+///    bound stalled connections.
+///
+/// The mirror refspec is enumerated into explicit per-ref refspecs because
+/// libgit2 does not expand glob refspecs on push.
+///
+/// # Errors
+///
+/// Returns `SystemError::GitOperation` on any git failure or limit violation.
+pub fn mirror_push_with_limits(
+    local_repo_path: &TempDir,
+    repo_url: url::Url,
+    access_token: &str,
+    limits: GitTransferLimits,
+) -> Result<(), SystemError> {
     info!("Mirror-pushing to: {}", repo_url);
+    ensure_server_timeouts();
+
+    let guard = TransferGuard::new(limits);
 
     let repo = Repository::open(local_repo_path.path()).map_err(|e| SystemError::GitOperation {
         operation: "open mirror repository".to_string(),
+        reason: e.to_string(),
+    })?;
+
+    let objects_size = directory_size_bytes(&repo.path().join("objects")).map_err(|e| {
+        SystemError::FileSystem {
+            operation: "measure mirror object store".to_string(),
+            reason: e.to_string(),
+        }
+    })?;
+    if let Err(violation) = guard.check_bytes(objects_size) {
+        error!("Mirror push aborted before upload: {}", violation.reason());
+        return Err(SystemError::GitOperation {
+            operation: "mirror push to target repository".to_string(),
+            reason: violation.reason(),
+        });
+    }
+
+    let refspecs = mirror_push_refspecs(&repo).map_err(|e| SystemError::GitOperation {
+        operation: "enumerate refs for mirror push".to_string(),
         reason: e.to_string(),
     })?;
 
@@ -1014,16 +1138,13 @@ pub fn mirror_push(
             })?;
 
     let mut push_options = git2::PushOptions::new();
-    push_options.remote_callbacks(installation_token_credential_callbacks(access_token));
+    push_options.remote_callbacks(guard.push_callbacks(access_token));
 
     remote
-        .push(&["+refs/*:refs/*"], Some(&mut push_options))
+        .push(&refspecs, Some(&mut push_options))
         .map_err(|e| {
             error!("Mirror push failed: {}", e);
-            SystemError::GitOperation {
-                operation: "mirror push to target repository".to_string(),
-                reason: e.to_string(),
-            }
+            guard.git_error("mirror push to target repository", &e)
         })?;
 
     info!("Mirror-push complete");
@@ -1038,23 +1159,42 @@ pub fn mirror_push(
 /// files, never its history (see
 /// docs/spec/interfaces/fork-mirror-operations.md §6).
 ///
+/// Applies [`GitTransferLimits::default`]; see
+/// [`shallow_clone_working_tree_with_limits`].
+///
 /// # Errors
 ///
 /// Returns `SystemError::GitOperation` if the clone fails (e.g.
-/// authentication failure, source not found).
+/// authentication failure, source not found) or exceeds the transfer limits.
 pub fn shallow_clone_working_tree(
     source_url: url::Url,
     access_token: &str,
 ) -> Result<TempDir, SystemError> {
+    shallow_clone_working_tree_with_limits(source_url, access_token, GitTransferLimits::default())
+}
+
+/// [`shallow_clone_working_tree`] with explicit [`GitTransferLimits`].
+///
+/// # Errors
+///
+/// Returns `SystemError::GitOperation` on any git failure or limit violation.
+pub fn shallow_clone_working_tree_with_limits(
+    source_url: url::Url,
+    access_token: &str,
+    limits: GitTransferLimits,
+) -> Result<TempDir, SystemError> {
     info!("Shallow-cloning source repository contents: {}", source_url);
+    ensure_server_timeouts();
 
     let temp_dir = TempDir::new().map_err(|e| SystemError::FileSystem {
         operation: "create temp dir for shallow clone".to_string(),
         reason: e.to_string(),
     })?;
 
+    let guard = TransferGuard::new(limits);
+
     let mut fetch_options = git2::FetchOptions::new();
-    fetch_options.remote_callbacks(installation_token_credential_callbacks(access_token));
+    fetch_options.remote_callbacks(guard.fetch_callbacks(access_token));
     fetch_options.depth(1);
 
     git2::build::RepoBuilder::new()
@@ -1062,10 +1202,7 @@ pub fn shallow_clone_working_tree(
         .clone(source_url.as_str(), temp_dir.path())
         .map_err(|e| {
             error!("Failed to shallow-clone source repository: {}", e);
-            SystemError::GitOperation {
-                operation: "shallow-clone source repository".to_string(),
-                reason: e.to_string(),
-            }
+            guard.git_error("shallow-clone source repository", &e)
         })?;
 
     Ok(temp_dir)
@@ -1263,6 +1400,17 @@ fn copy_dir_contents(source: &std::path::Path, dest: &std::path::Path) -> Result
 
 /// Resource limits applied to blocking git network transfers (clone, fetch,
 /// push) to mitigate resource exhaustion (threat T5.1, issue #347).
+///
+/// # Examples
+///
+/// ```ignore
+/// // `git` is a private module; this example documents the defaults.
+/// use std::time::Duration;
+///
+/// let limits = GitTransferLimits::default();
+/// assert_eq!(limits.timeout, Duration::from_secs(600));
+/// assert_eq!(limits.max_transfer_bytes, 2 * 1024 * 1024 * 1024);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GitTransferLimits {
     /// Maximum wall-clock duration of a single transfer.
@@ -1272,11 +1420,11 @@ pub struct GitTransferLimits {
 }
 
 impl Default for GitTransferLimits {
-    /// Stub: real defaults are 10 minutes / 2 GiB.
+    /// 10 minutes and 2 GiB.
     fn default() -> Self {
         Self {
-            timeout: std::time::Duration::ZERO,
-            max_transfer_bytes: 0,
+            timeout: std::time::Duration::from_secs(600),
+            max_transfer_bytes: 2 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -1285,15 +1433,31 @@ impl Default for GitTransferLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransferLimitViolation {
     /// The deadline was reached.
-    Timeout { limit: std::time::Duration },
+    Timeout {
+        /// The configured timeout.
+        limit: std::time::Duration,
+    },
     /// More bytes than allowed were transferred.
-    SizeExceeded { limit: u64 },
+    SizeExceeded {
+        /// The configured byte cap.
+        limit: u64,
+    },
 }
 
 impl TransferLimitViolation {
-    /// Human-readable reason; must contain "timeout" or "size limit".
+    /// Human-readable reason naming the limit that was exceeded; contains
+    /// "timeout" for deadline violations and "size limit" for byte-cap
+    /// violations.
     pub fn reason(&self) -> String {
-        String::new()
+        match self {
+            Self::Timeout { limit } => format!(
+                "git transfer aborted: timeout of {} seconds exceeded",
+                limit.as_secs()
+            ),
+            Self::SizeExceeded { limit } => {
+                format!("git transfer aborted: size limit of {limit} bytes exceeded")
+            }
+        }
     }
 }
 
@@ -1302,10 +1466,20 @@ impl GitTransferLimits {
     /// first) or `bytes > max_transfer_bytes`.
     pub fn evaluate(
         &self,
-        _elapsed: std::time::Duration,
-        _bytes: u64,
+        elapsed: std::time::Duration,
+        bytes: u64,
     ) -> Option<TransferLimitViolation> {
-        None
+        if elapsed >= self.timeout {
+            Some(TransferLimitViolation::Timeout {
+                limit: self.timeout,
+            })
+        } else if bytes > self.max_transfer_bytes {
+            Some(TransferLimitViolation::SizeExceeded {
+                limit: self.max_transfer_bytes,
+            })
+        } else {
+            None
+        }
     }
 }
 
@@ -1328,37 +1502,131 @@ impl TransferLimitChecker {
 
     /// Returns `Err` once the deadline passed or `bytes` exceeds the cap.
     pub fn check(&self, bytes: u64) -> Result<(), TransferLimitViolation> {
-        let _ = (&self.limits, &self.started, bytes);
-        Ok(())
+        match self.limits.evaluate(self.started.elapsed(), bytes) {
+            Some(violation) => Err(violation),
+            None => Ok(()),
+        }
     }
 }
 
-/// [`mirror_clone`] with explicit limits.
-pub fn mirror_clone_with_limits(
-    source_url: url::Url,
-    access_token: &str,
-    _limits: GitTransferLimits,
-) -> Result<(TempDir, String), SystemError> {
-    mirror_clone(source_url, access_token)
+/// Applies libgit2's process-wide server connect and read timeouts exactly
+/// once, so connections that stall without producing progress callbacks still
+/// fail instead of blocking a worker indefinitely.
+///
+/// libgit2 exposes these only as global options; they apply to all
+/// subsequent HTTP(S) transfers in the process. Failures to set them are
+/// logged and otherwise ignored, because the progress-callback limits remain
+/// in force.
+fn ensure_server_timeouts() {
+    /// Connection establishment timeout, in milliseconds.
+    const CONNECT_TIMEOUT_MS: i32 = 30_000;
+    /// Per-read (socket inactivity) timeout, in milliseconds.
+    const READ_TIMEOUT_MS: i32 = 120_000;
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        // SAFETY: libgit2 documents these as global options that must not be
+        // changed concurrently with network operations; `Once` guarantees a
+        // single call and it completes before this caller starts its transfer.
+        let result = unsafe {
+            git2::opts::set_server_connect_timeout_in_milliseconds(CONNECT_TIMEOUT_MS)
+                .and_then(|()| git2::opts::set_server_timeout_in_milliseconds(READ_TIMEOUT_MS))
+        };
+        if let Err(e) = result {
+            warn!("Failed to set libgit2 server timeouts: {}", e);
+        }
+    });
 }
 
-/// [`mirror_push`] with explicit limits.
-pub fn mirror_push_with_limits(
-    local_repo_path: &TempDir,
-    repo_url: url::Url,
-    access_token: &str,
-    _limits: GitTransferLimits,
-) -> Result<(), SystemError> {
-    mirror_push(local_repo_path, repo_url, access_token)
+/// Shared state connecting libgit2 progress callbacks to the limit checker.
+///
+/// Records the first [`TransferLimitViolation`] so it can be reported in
+/// place of libgit2's generic "callback returned error" message, and carries
+/// the received-byte total across consecutive fetch phases.
+struct TransferGuard {
+    checker: TransferLimitChecker,
+    violation: std::cell::Cell<Option<TransferLimitViolation>>,
+    /// Bytes received by completed phases.
+    base_bytes: std::cell::Cell<u64>,
+    /// Highest cumulative byte count seen in the current phase.
+    phase_bytes: std::cell::Cell<u64>,
 }
 
-/// [`shallow_clone_working_tree`] with explicit limits.
-pub fn shallow_clone_working_tree_with_limits(
-    source_url: url::Url,
-    access_token: &str,
-    _limits: GitTransferLimits,
-) -> Result<TempDir, SystemError> {
-    shallow_clone_working_tree(source_url, access_token)
+impl TransferGuard {
+    fn new(limits: GitTransferLimits) -> Self {
+        Self {
+            checker: TransferLimitChecker::new(limits),
+            violation: std::cell::Cell::new(None),
+            base_bytes: std::cell::Cell::new(0),
+            phase_bytes: std::cell::Cell::new(0),
+        }
+    }
+
+    /// Checks `bytes` and the deadline, recording the first violation.
+    fn check_bytes(&self, bytes: u64) -> Result<(), TransferLimitViolation> {
+        self.checker.check(bytes).inspect_err(|v| {
+            if self.violation.get().is_none() {
+                self.violation.set(Some(*v));
+            }
+        })
+    }
+
+    /// Fetch progress: `received` is the current phase's received bytes.
+    /// Returns `false` (abort) when a limit is exceeded.
+    fn on_fetch_progress(&self, received: u64) -> bool {
+        self.phase_bytes.set(received);
+        self.check_bytes(self.base_bytes.get().saturating_add(received))
+            .is_ok()
+    }
+
+    /// Deadline check against the bytes already counted.
+    fn on_tick(&self) -> bool {
+        self.check_bytes(self.base_bytes.get().saturating_add(self.phase_bytes.get()))
+            .is_ok()
+    }
+
+    /// Folds the finished phase's bytes into the running total.
+    fn begin_next_phase(&self) {
+        self.base_bytes
+            .set(self.base_bytes.get().saturating_add(self.phase_bytes.get()));
+        self.phase_bytes.set(0);
+    }
+
+    /// Credentials plus limit enforcement for fetch/clone operations.
+    fn fetch_callbacks<'a>(&'a self, access_token: &str) -> git2::RemoteCallbacks<'a> {
+        let mut callbacks = installation_token_credential_callbacks(access_token);
+        callbacks
+            .transfer_progress(move |stats| self.on_fetch_progress(stats.received_bytes() as u64));
+        callbacks.sideband_progress(move |_| self.on_tick());
+        callbacks
+    }
+
+    /// Credentials plus deadline enforcement for push operations. Uploaded
+    /// bytes are tracked for accounting only; see [`mirror_push_with_limits`].
+    fn push_callbacks<'a>(&'a self, access_token: &str) -> git2::RemoteCallbacks<'a> {
+        let mut callbacks = installation_token_credential_callbacks(access_token);
+        callbacks.push_transfer_progress(move |_current, _total, bytes| {
+            self.phase_bytes.set(bytes as u64);
+        });
+        callbacks.sideband_progress(move |_| self.on_tick());
+        callbacks.push_negotiation(move |_updates| {
+            self.check_bytes(self.base_bytes.get().saturating_add(self.phase_bytes.get()))
+                .map_err(|v| git2::Error::from_str(&v.reason()))
+        });
+        callbacks
+    }
+
+    /// Maps a git2 error to `SystemError::GitOperation`, preferring the
+    /// recorded limit violation over libgit2's generic abort message.
+    fn git_error(&self, operation: &str, err: &git2::Error) -> SystemError {
+        let reason = match self.violation.get() {
+            Some(violation) => violation.reason(),
+            None => err.to_string(),
+        };
+        SystemError::GitOperation {
+            operation: operation.to_string(),
+            reason,
+        }
+    }
 }
 
 #[cfg(test)]

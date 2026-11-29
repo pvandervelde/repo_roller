@@ -336,6 +336,120 @@ fn mirror_clone_default_wrapper_still_works() {
 }
 
 // NOTE: no local-transport tests for `shallow_clone_working_tree*` (libgit2's
-// local transport rejects shallow fetch) or `mirror_push*` (libgit2 rejects the
-// glob refspec `+refs/*:refs/*` on push). Their enforcement relies on the shared
-// checker tested above.
+// local transport rejects shallow fetch); its enforcement shares the guard
+// exercised by the mirror-clone tests above.
+
+// ---------- mirror push (local file:// bare target) ----------
+
+fn bare_target() -> TempDir {
+    let dir = TempDir::new().unwrap();
+    git2::Repository::init_bare(dir.path()).unwrap();
+    dir
+}
+
+fn mirror_of(src: &TempDir) -> TempDir {
+    mirror_clone_with_limits(file_url(src), TOKEN, generous())
+        .unwrap()
+        .0
+}
+
+#[test]
+fn mirror_push_replicates_branches_and_tags_to_bare_target() {
+    let src = source_repo(1024);
+    let repo = git2::Repository::open(src.path()).unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    repo.tag_lightweight("v1", head.as_object(), false).unwrap();
+    let mirror = mirror_of(&src);
+    let target = bare_target();
+
+    mirror_push_with_limits(&mirror, file_url(&target), TOKEN, generous()).unwrap();
+
+    let pushed = git2::Repository::open(target.path()).unwrap();
+    assert_eq!(pushed.refname_to_id("refs/heads/main").unwrap(), head.id());
+    assert_eq!(pushed.refname_to_id("refs/tags/v1").unwrap(), head.id());
+}
+
+#[test]
+fn mirror_push_default_wrapper_works() {
+    let src = source_repo(1024);
+    let mirror = mirror_of(&src);
+    let target = bare_target();
+    mirror_push(&mirror, file_url(&target), TOKEN).unwrap();
+    assert!(git2::Repository::open(target.path())
+        .unwrap()
+        .refname_to_id("refs/heads/main")
+        .is_ok());
+}
+
+#[test]
+fn mirror_push_refspecs_are_explicit_and_skip_hidden_pull_refs() {
+    let src = source_repo(1024);
+    let mirror = mirror_of(&src);
+    let repo = git2::Repository::open(mirror.path()).unwrap();
+    let id = repo.refname_to_id("refs/heads/main").unwrap();
+    repo.reference("refs/pull/1/head", id, true, "test")
+        .unwrap();
+
+    let specs = mirror_push_refspecs(&repo).unwrap();
+
+    assert!(specs.contains(&"+refs/heads/main:refs/heads/main".to_string()));
+    assert!(specs.iter().all(|s| !s.contains('*')), "{specs:?}");
+    assert!(specs.iter().all(|s| !s.contains("refs/pull/")), "{specs:?}");
+}
+
+#[test]
+fn mirror_push_over_size_cap_aborts_before_upload() {
+    let src = source_repo(BIG);
+    let mirror = mirror_of(&src);
+    let target = bare_target();
+
+    let (op, reason) = expect_git_err(mirror_push_with_limits(
+        &mirror,
+        file_url(&target),
+        TOKEN,
+        limits(300, 1024),
+    ));
+
+    assert!(op.to_lowercase().contains("mirror push"), "op: {op}");
+    assert!(
+        reason.to_lowercase().contains("size limit"),
+        "reason: {reason}"
+    );
+    assert!(git2::Repository::open(target.path())
+        .unwrap()
+        .refname_to_id("refs/heads/main")
+        .is_err());
+}
+
+#[test]
+fn mirror_push_zero_timeout_aborts_with_timeout_error() {
+    let src = source_repo(1024);
+    let mirror = mirror_of(&src);
+    let target = bare_target();
+
+    let (_op, reason) = expect_git_err(mirror_push_with_limits(
+        &mirror,
+        file_url(&target),
+        TOKEN,
+        limits(0, u64::MAX),
+    ));
+
+    assert!(
+        reason.to_lowercase().contains("timeout"),
+        "reason: {reason}"
+    );
+}
+
+#[test]
+fn mirror_push_error_does_not_leak_token() {
+    let src = source_repo(BIG);
+    let mirror = mirror_of(&src);
+    let target = bare_target();
+    let (op, reason) = expect_git_err(mirror_push_with_limits(
+        &mirror,
+        file_url(&target),
+        TOKEN,
+        limits(300, 1024),
+    ));
+    assert!(!op.contains(TOKEN) && !reason.contains(TOKEN));
+}
