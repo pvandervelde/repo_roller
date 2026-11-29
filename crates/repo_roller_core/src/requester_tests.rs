@@ -72,8 +72,19 @@ fn new_accepts_single_internal_hyphen() {
 
 #[test]
 fn new_accepts_enterprise_managed_user_logins_with_underscore() {
-    for login in ["alice_acme", "a_b", "Alice-Smith_Acme", "a_1", "1_a", "dependabot_x[bot]"] {
-        assert_eq!(RepositoryRequester::new(login).unwrap(), user(login), "{login}");
+    for login in [
+        "alice_acme",
+        "a_b",
+        "Alice-Smith_Acme",
+        "a_1",
+        "1_a",
+        "dependabot_x[bot]",
+    ] {
+        assert_eq!(
+            RepositoryRequester::new(login).unwrap(),
+            user(login),
+            "{login}"
+        );
     }
 }
 
@@ -356,10 +367,7 @@ fn git_parses_underscore_login_trailer_as_single_requested_by() {
         assert_eq!(parsed[0].0, "Requested-by");
         assert_eq!(
             parsed[0].1,
-            format!(
-                "alice_acme <{}>",
-                requester.noreply_email().unwrap()
-            )
+            format!("alice_acme <{}>", requester.noreply_email().unwrap())
         );
     }
 }

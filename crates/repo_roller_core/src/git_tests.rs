@@ -702,7 +702,6 @@ fn test_create_snapshot_branch_creates_branch_checks_out_and_commits_snapshot() 
     );
 }
 
-
 // ============================================================================
 // Requester attribution (ADR-012, #293)
 // ============================================================================
@@ -762,7 +761,10 @@ mod requester_attribution {
     fn initial_commit_for_different_requester_records_that_requester() {
         let dir = init_commit_with(&user("bob"));
         let values = trailer_values(&head_commit_message(&dir), "Requested-by");
-        assert_eq!(values, vec!["bob <bob@users.noreply.github.com>".to_string()]);
+        assert_eq!(
+            values,
+            vec!["bob <bob@users.noreply.github.com>".to_string()]
+        );
     }
 
     #[test]
@@ -829,7 +831,8 @@ mod requester_attribution {
         let source = TempDir::new().unwrap();
         fs::write(source.path().join("upstream.txt"), "upstream").unwrap();
 
-        let message = commit_message_with_attribution("Mirror contents of octo/src", &user("alice"));
+        let message =
+            commit_message_with_attribution("Mirror contents of octo/src", &user("alice"));
         create_snapshot_branch(&dir, "main", "mirror/octo-src", source.path(), &message).unwrap();
 
         let repo = Repository::open(dir.path()).unwrap();
@@ -848,7 +851,10 @@ mod requester_attribution {
             vec!["alice <alice@users.noreply.github.com>".to_string()]
         );
         assert_eq!(commit.author().name().unwrap(), "RepoRoller");
-        assert_eq!(commit.committer().email().unwrap(), "repo-roller@example.com");
+        assert_eq!(
+            commit.committer().email().unwrap(),
+            "repo-roller@example.com"
+        );
         assert_eq!(commit.parent_count(), 1);
         assert_eq!(commit.parent_id(0).unwrap(), base_oid);
     }
@@ -858,8 +864,10 @@ mod requester_attribution {
         let dir = init_commit_with(&RepositoryRequester::Unknown);
         let source = TempDir::new().unwrap();
         fs::write(source.path().join("upstream.txt"), "upstream").unwrap();
-        let message =
-            commit_message_with_attribution("Mirror contents of o/r", &RepositoryRequester::Unknown);
+        let message = commit_message_with_attribution(
+            "Mirror contents of o/r",
+            &RepositoryRequester::Unknown,
+        );
         create_snapshot_branch(&dir, "main", "mirror/o-r", source.path(), &message).unwrap();
         let repo = Repository::open(dir.path()).unwrap();
         let commit = repo
