@@ -114,7 +114,7 @@ mod errors;
 // Git operations module
 mod git;
 
-pub mod requester;
+mod requester;
 pub use requester::{commit_message_with_attribution, RepositoryRequester};
 
 // Configuration resolution and application module
@@ -2076,6 +2076,10 @@ async fn create_source_only_mirror_repository(
         source.owner, source.name, request.owner, request.name
     );
 
+    // Derived once: an invalid actor logs a warning, which must appear once per
+    // creation, and both commits must record the same requester.
+    let requester = request.requester();
+
     let visibility_decision = resolve_repository_visibility(
         request,
         template,
@@ -2107,7 +2111,7 @@ async fn create_source_only_mirror_repository(
         &*clients.installation_repo_client,
         request.owner.as_ref(),
         allow_empty_commit,
-        &request.requester(),
+        &requester,
     )
     .await?;
 
@@ -2143,7 +2147,7 @@ async fn create_source_only_mirror_repository(
         &mirror_snapshot_commit_message(
             source.owner.as_ref(),
             source.name.as_ref(),
-            &request.requester(),
+            &requester,
         ),
     )
     .map_err(RepoRollerError::System)?;

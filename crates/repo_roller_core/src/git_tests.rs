@@ -831,8 +831,8 @@ mod requester_attribution {
         let source = TempDir::new().unwrap();
         fs::write(source.path().join("upstream.txt"), "upstream").unwrap();
 
-        let message =
-            commit_message_with_attribution("Mirror contents of octo/src", &user("alice"));
+        // The exact message production code commits for the mirror snapshot.
+        let message = crate::mirror_snapshot_commit_message("octo", "src", &user("alice"));
         create_snapshot_branch(&dir, "main", "mirror/octo-src", source.path(), &message).unwrap();
 
         let repo = Repository::open(dir.path()).unwrap();
