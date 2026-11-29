@@ -1,0 +1,341 @@
+//! Tests for git transfer limits (issue #347, threat T5.1).
+//!
+//! Pure decision logic plus local `file://` behavioural tests (no network).
+
+use super::*;
+use std::time::Duration;
+
+const TOKEN: &str = "ghs_super_secret_token_value";
+
+fn limits(secs: u64, bytes: u64) -> GitTransferLimits {
+    GitTransferLimits {
+        timeout: Duration::from_secs(secs),
+        max_transfer_bytes: bytes,
+    }
+}
+
+// ---------- defaults ----------
+
+#[test]
+fn default_timeout_is_ten_minutes() {
+    assert_eq!(
+        GitTransferLimits::default().timeout,
+        Duration::from_secs(600)
+    );
+}
+
+#[test]
+fn default_max_transfer_is_two_gib() {
+    assert_eq!(
+        GitTransferLimits::default().max_transfer_bytes,
+        2 * 1024 * 1024 * 1024
+    );
+}
+
+// ---------- pure evaluate: boundaries ----------
+
+#[test]
+fn evaluate_allows_progress_well_under_both_limits() {
+    assert_eq!(limits(60, 1000).evaluate(Duration::from_secs(1), 10), None);
+}
+
+#[test]
+fn evaluate_allows_zero_elapsed_zero_bytes() {
+    assert_eq!(limits(60, 1000).evaluate(Duration::ZERO, 0), None);
+}
+
+#[test]
+fn evaluate_allows_bytes_exactly_at_cap() {
+    assert_eq!(
+        limits(60, 1000).evaluate(Duration::from_secs(1), 1000),
+        None
+    );
+}
+
+#[test]
+fn evaluate_rejects_bytes_one_over_cap() {
+    assert_eq!(
+        limits(60, 1000).evaluate(Duration::from_secs(1), 1001),
+        Some(TransferLimitViolation::SizeExceeded { limit: 1000 })
+    );
+}
+
+#[test]
+fn evaluate_allows_bytes_one_under_cap() {
+    assert_eq!(limits(60, 1000).evaluate(Duration::from_secs(1), 999), None);
+}
+
+#[test]
+fn evaluate_allows_elapsed_just_under_timeout() {
+    assert_eq!(
+        limits(60, 1000).evaluate(Duration::from_millis(59_999), 10),
+        None
+    );
+}
+
+#[test]
+fn evaluate_rejects_elapsed_exactly_at_timeout() {
+    assert_eq!(
+        limits(60, 1000).evaluate(Duration::from_secs(60), 10),
+        Some(TransferLimitViolation::Timeout {
+            limit: Duration::from_secs(60)
+        })
+    );
+}
+
+#[test]
+fn evaluate_rejects_elapsed_past_timeout() {
+    assert_eq!(
+        limits(60, 1000).evaluate(Duration::from_secs(61), 10),
+        Some(TransferLimitViolation::Timeout {
+            limit: Duration::from_secs(60)
+        })
+    );
+}
+
+#[test]
+fn evaluate_zero_timeout_rejects_immediately() {
+    assert_eq!(
+        limits(0, 1000).evaluate(Duration::ZERO, 0),
+        Some(TransferLimitViolation::Timeout {
+            limit: Duration::ZERO
+        })
+    );
+}
+
+#[test]
+fn evaluate_zero_byte_cap_allows_zero_bytes() {
+    assert_eq!(limits(60, 0).evaluate(Duration::ZERO, 0), None);
+}
+
+#[test]
+fn evaluate_zero_byte_cap_rejects_one_byte() {
+    assert_eq!(
+        limits(60, 0).evaluate(Duration::ZERO, 1),
+        Some(TransferLimitViolation::SizeExceeded { limit: 0 })
+    );
+}
+
+#[test]
+fn evaluate_reports_timeout_when_both_limits_exceeded() {
+    assert_eq!(
+        limits(60, 1000).evaluate(Duration::from_secs(120), 5000),
+        Some(TransferLimitViolation::Timeout {
+            limit: Duration::from_secs(60)
+        })
+    );
+}
+
+#[test]
+fn evaluate_handles_u64_max_bytes_without_overflow() {
+    assert_eq!(
+        limits(60, u64::MAX).evaluate(Duration::from_secs(1), u64::MAX),
+        None
+    );
+}
+
+// ---------- reasons ----------
+
+#[test]
+fn timeout_reason_mentions_timeout_and_the_limit() {
+    let r = TransferLimitViolation::Timeout {
+        limit: Duration::from_secs(90),
+    }
+    .reason()
+    .to_lowercase();
+    assert!(r.contains("timeout"), "reason was: {r}");
+    assert!(r.contains("90"), "reason should name the limit: {r}");
+}
+
+#[test]
+fn size_reason_mentions_size_limit_and_the_cap() {
+    let r = TransferLimitViolation::SizeExceeded { limit: 4096 }
+        .reason()
+        .to_lowercase();
+    assert!(r.contains("size limit"), "reason was: {r}");
+    assert!(r.contains("4096"), "reason should name the cap: {r}");
+}
+
+#[test]
+fn timeout_reason_does_not_claim_size_limit() {
+    let r = TransferLimitViolation::Timeout {
+        limit: Duration::from_secs(1),
+    }
+    .reason()
+    .to_lowercase();
+    assert!(
+        !r.is_empty() && !r.contains("size limit"),
+        "reason was: {r}"
+    );
+}
+
+#[test]
+fn size_reason_does_not_claim_timeout() {
+    let r = TransferLimitViolation::SizeExceeded { limit: 1 }
+        .reason()
+        .to_lowercase();
+    assert!(!r.is_empty() && !r.contains("timeout"), "reason was: {r}");
+}
+
+// ---------- checker ----------
+
+#[test]
+fn checker_ok_when_under_both_limits() {
+    let c = TransferLimitChecker::new(limits(3600, 1000));
+    assert_eq!(c.check(10), Ok(()));
+}
+
+#[test]
+fn checker_rejects_bytes_over_cap() {
+    let c = TransferLimitChecker::new(limits(3600, 1000));
+    assert_eq!(
+        c.check(1001),
+        Err(TransferLimitViolation::SizeExceeded { limit: 1000 })
+    );
+}
+
+#[test]
+fn checker_accepts_bytes_at_cap() {
+    let c = TransferLimitChecker::new(limits(3600, 1000));
+    assert_eq!(c.check(1000), Ok(()));
+}
+
+#[test]
+fn checker_zero_timeout_rejects_immediately() {
+    let c = TransferLimitChecker::new(limits(0, 1000));
+    assert!(matches!(
+        c.check(0),
+        Err(TransferLimitViolation::Timeout { .. })
+    ));
+}
+
+#[test]
+fn checker_times_out_after_real_time_passes() {
+    let c = TransferLimitChecker::new(GitTransferLimits {
+        timeout: Duration::from_millis(30),
+        max_transfer_bytes: 1000,
+    });
+    assert_eq!(c.check(0), Ok(()));
+    std::thread::sleep(Duration::from_millis(80));
+    assert!(matches!(
+        c.check(0),
+        Err(TransferLimitViolation::Timeout { .. })
+    ));
+}
+
+// ---------- local file:// behavioural tests ----------
+
+/// Deterministic incompressible bytes so the packfile is large.
+fn noise(len: usize) -> Vec<u8> {
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect()
+}
+
+/// Non-bare repo with one commit on `main` holding `payload_len` noise bytes.
+fn source_repo(payload_len: usize) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let repo = git2::Repository::init(dir.path()).unwrap();
+    std::fs::write(dir.path().join("payload.bin"), noise(payload_len)).unwrap();
+    std::fs::write(dir.path().join("README.md"), "hello").unwrap();
+    let mut index = repo.index().unwrap();
+    index
+        .add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)
+        .unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let sig = git2::Signature::now("t", "t@example.com").unwrap();
+    repo.commit(Some("refs/heads/main"), &sig, &sig, "init", &tree, &[])
+        .unwrap();
+    repo.set_head("refs/heads/main").unwrap();
+    dir
+}
+
+fn file_url(dir: &TempDir) -> url::Url {
+    url::Url::from_file_path(dir.path()).unwrap()
+}
+
+fn generous() -> GitTransferLimits {
+    limits(300, 1024 * 1024 * 1024)
+}
+
+fn expect_git_err<T: std::fmt::Debug>(r: Result<T, SystemError>) -> (String, String) {
+    match r {
+        Err(SystemError::GitOperation { operation, reason }) => (operation, reason),
+        other => panic!("expected SystemError::GitOperation, got {other:?}"),
+    }
+}
+
+const BIG: usize = 256 * 1024;
+
+#[test]
+fn mirror_clone_under_limits_succeeds_and_reports_default_branch() {
+    let src = source_repo(BIG);
+    let (dir, branch) = mirror_clone_with_limits(file_url(&src), TOKEN, generous()).unwrap();
+    assert_eq!(branch, "main");
+    assert!(git2::Repository::open(dir.path()).unwrap().is_bare());
+}
+
+#[test]
+fn mirror_clone_over_size_cap_aborts_with_size_limit_error() {
+    let src = source_repo(BIG);
+    let (op, reason) = expect_git_err(mirror_clone_with_limits(
+        file_url(&src),
+        TOKEN,
+        limits(300, 1024),
+    ));
+    assert!(op.to_lowercase().contains("mirror-clone"), "op: {op}");
+    assert!(
+        reason.to_lowercase().contains("size limit"),
+        "reason: {reason}"
+    );
+}
+
+#[test]
+fn mirror_clone_zero_timeout_aborts_with_timeout_error() {
+    let src = source_repo(BIG);
+    let (_op, reason) = expect_git_err(mirror_clone_with_limits(
+        file_url(&src),
+        TOKEN,
+        limits(0, u64::MAX),
+    ));
+    assert!(
+        reason.to_lowercase().contains("timeout"),
+        "reason: {reason}"
+    );
+}
+
+#[test]
+fn mirror_clone_abort_error_does_not_leak_token() {
+    let src = source_repo(BIG);
+    let (op, reason) = expect_git_err(mirror_clone_with_limits(
+        file_url(&src),
+        TOKEN,
+        limits(300, 1024),
+    ));
+    assert!(!op.contains(TOKEN) && !reason.contains(TOKEN));
+}
+
+#[test]
+fn mirror_clone_cap_above_pack_size_succeeds() {
+    let src = source_repo(BIG);
+    assert!(mirror_clone_with_limits(file_url(&src), TOKEN, limits(300, 8 * 1024 * 1024)).is_ok());
+}
+
+#[test]
+fn mirror_clone_default_wrapper_still_works() {
+    let src = source_repo(1024);
+    let (_dir, branch) = mirror_clone(file_url(&src), TOKEN).unwrap();
+    assert_eq!(branch, "main");
+}
+
+// NOTE: no local-transport tests for `shallow_clone_working_tree*` (libgit2's
+// local transport rejects shallow fetch) or `mirror_push*` (libgit2 rejects the
+// glob refspec `+refs/*:refs/*` on push). Their enforcement relies on the shared
+// checker tested above.

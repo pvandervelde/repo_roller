@@ -1261,6 +1261,110 @@ fn copy_dir_contents(source: &std::path::Path, dest: &std::path::Path) -> Result
     Ok(())
 }
 
+/// Resource limits applied to blocking git network transfers (clone, fetch,
+/// push) to mitigate resource exhaustion (threat T5.1, issue #347).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GitTransferLimits {
+    /// Maximum wall-clock duration of a single transfer.
+    pub timeout: std::time::Duration,
+    /// Maximum number of bytes received or sent by a single transfer.
+    pub max_transfer_bytes: u64,
+}
+
+impl Default for GitTransferLimits {
+    /// Stub: real defaults are 10 minutes / 2 GiB.
+    fn default() -> Self {
+        Self {
+            timeout: std::time::Duration::ZERO,
+            max_transfer_bytes: 0,
+        }
+    }
+}
+
+/// Which limit a transfer exceeded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferLimitViolation {
+    /// The deadline was reached.
+    Timeout { limit: std::time::Duration },
+    /// More bytes than allowed were transferred.
+    SizeExceeded { limit: u64 },
+}
+
+impl TransferLimitViolation {
+    /// Human-readable reason; must contain "timeout" or "size limit".
+    pub fn reason(&self) -> String {
+        String::new()
+    }
+}
+
+impl GitTransferLimits {
+    /// Pure decision function: `Some` when `elapsed >= timeout` (checked
+    /// first) or `bytes > max_transfer_bytes`.
+    pub fn evaluate(
+        &self,
+        _elapsed: std::time::Duration,
+        _bytes: u64,
+    ) -> Option<TransferLimitViolation> {
+        None
+    }
+}
+
+/// Tracks a running transfer against [`GitTransferLimits`], measuring
+/// elapsed time from construction.
+#[derive(Debug, Clone, Copy)]
+pub struct TransferLimitChecker {
+    limits: GitTransferLimits,
+    started: std::time::Instant,
+}
+
+impl TransferLimitChecker {
+    /// Starts the clock.
+    pub fn new(limits: GitTransferLimits) -> Self {
+        Self {
+            limits,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// Returns `Err` once the deadline passed or `bytes` exceeds the cap.
+    pub fn check(&self, bytes: u64) -> Result<(), TransferLimitViolation> {
+        let _ = (&self.limits, &self.started, bytes);
+        Ok(())
+    }
+}
+
+/// [`mirror_clone`] with explicit limits.
+pub fn mirror_clone_with_limits(
+    source_url: url::Url,
+    access_token: &str,
+    _limits: GitTransferLimits,
+) -> Result<(TempDir, String), SystemError> {
+    mirror_clone(source_url, access_token)
+}
+
+/// [`mirror_push`] with explicit limits.
+pub fn mirror_push_with_limits(
+    local_repo_path: &TempDir,
+    repo_url: url::Url,
+    access_token: &str,
+    _limits: GitTransferLimits,
+) -> Result<(), SystemError> {
+    mirror_push(local_repo_path, repo_url, access_token)
+}
+
+/// [`shallow_clone_working_tree`] with explicit limits.
+pub fn shallow_clone_working_tree_with_limits(
+    source_url: url::Url,
+    access_token: &str,
+    _limits: GitTransferLimits,
+) -> Result<TempDir, SystemError> {
+    shallow_clone_working_tree(source_url, access_token)
+}
+
+#[cfg(test)]
+#[path = "git_limits_tests.rs"]
+mod limits_tests;
+
 #[cfg(test)]
 #[path = "git_tests.rs"]
 mod tests;
