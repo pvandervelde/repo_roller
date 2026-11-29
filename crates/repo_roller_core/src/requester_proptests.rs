@@ -10,12 +10,9 @@ fn is_valid_login(s: &str) -> bool {
         && body
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        && !body.starts_with(['-', '_'])
-        && !body.ends_with(['-', '_'])
+        && !body.starts_with('-')
+        && !body.ends_with('-')
         && !body.contains("--")
-        && !body.contains("__")
-        && !body.contains("-_")
-        && !body.contains("_-")
 }
 
 proptest! {
@@ -60,7 +57,7 @@ proptest! {
 
     /// Valid logins round-trip through new/login/Display and the e-mail is derived from them.
     #[test]
-    fn valid_login_roundtrips(login in "[A-Za-z0-9]([A-Za-z0-9]|[-_][A-Za-z0-9]){0,15}") {
+    fn valid_login_roundtrips(login in "[A-Za-z0-9_]([A-Za-z0-9_]|-[A-Za-z0-9_]){0,15}") {
         let requester = RepositoryRequester::new(&login).unwrap();
         prop_assert_eq!(requester.login(), Some(login.as_str()));
         prop_assert_eq!(requester.to_string(), login.clone());
@@ -105,7 +102,7 @@ proptest! {
 
     /// The e-mail uses the ID-qualified form exactly when a non-zero ID is given.
     #[test]
-    fn email_form_follows_id(login in "[A-Za-z0-9]([A-Za-z0-9]|[-_][A-Za-z0-9]){0,15}", id in any::<u64>()) {
+    fn email_form_follows_id(login in "[A-Za-z0-9_]([A-Za-z0-9_]|-[A-Za-z0-9_]){0,15}", id in any::<u64>()) {
         let requester = RepositoryRequester::from_actor(&login, Some(id));
         let expected = if id == 0 {
             format!("{login}@users.noreply.github.com")

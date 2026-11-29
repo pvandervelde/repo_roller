@@ -96,8 +96,31 @@ fn new_accepts_39_character_login_containing_underscore() {
 }
 
 #[test]
-fn new_rejects_underscore_violations_with_invalid_format_variant() {
-    for input in ["_a", "a_", "a__b", "a-_b", "a_-b", "_"] {
+fn new_accepts_underscore_in_any_position() {
+    for login in [
+        "_a",
+        "a_",
+        "_",
+        "__",
+        "a__b",
+        "a-_b",
+        "a_-b",
+        "_-a",
+        "a_[bot]",
+        "_a[bot]",
+        "_[bot]",
+    ] {
+        assert_eq!(
+            RepositoryRequester::new(login).unwrap(),
+            user(login),
+            "{login}"
+        );
+    }
+}
+
+#[test]
+fn new_still_rejects_hyphen_violations_next_to_underscores() {
+    for input in ["-_", "_-", "-_a", "a_-", "a_-[bot]", "a--_b", "a_--b"] {
         let err = RepositoryRequester::new(input).unwrap_err();
         assert!(
             matches!(err, ValidationError::InvalidFormat { .. }),
@@ -146,14 +169,9 @@ fn new_rejects_every_invalid_login_in_table() {
         ("trailing space", "alice ".into()),
         ("leading space", " alice".into()),
         ("trailing newline", "alice\n".into()),
-        ("leading underscore", "_a".into()),
-        ("trailing underscore", "a_".into()),
-        ("only underscore", "_".into()),
-        ("double underscore", "a__b".into()),
-        ("hyphen then underscore", "a-_b".into()),
-        ("underscore then hyphen", "a_-b".into()),
-        ("underscore before bot", "a_[bot]".into()),
-        ("leading underscore with bot", "_a[bot]".into()),
+        ("trailing hyphen after underscore", "a_-".into()),
+        ("leading hyphen before underscore", "-_a".into()),
+        ("underscore then hyphen before bot", "a_-[bot]".into()),
         ("40 chars with underscore", format!("{}_b", "a".repeat(38))),
         ("dot", "a.b".into()),
         ("at sign", "alice@example.com".into()),
@@ -716,6 +734,24 @@ fn git_parses_bot_trailer() {
             "Requested-by".to_string(),
             "dependabot[bot] <dependabot[bot]@users.noreply.github.com>".to_string()
         )
+    );
+}
+
+#[test]
+fn bot_login_without_id_round_trips_through_git_trailer_parser_as_single_trailer() {
+    let requester = RepositoryRequester::new("dependabot[bot]").unwrap();
+    let msg = commit_message_with_attribution("Initial commit", &requester);
+
+    let requested_by: Vec<String> = trailers(&msg)
+        .into_iter()
+        .filter(|(key, _)| key == "Requested-by")
+        .map(|(_, value)| value)
+        .collect();
+    assert_eq!(
+        requested_by,
+        vec!["dependabot[bot] <dependabot[bot]@users.noreply.github.com>".to_string()],
+        "git2 parsed trailers from {msg:?}: {:?}",
+        trailers(&msg)
     );
 }
 
