@@ -1580,8 +1580,12 @@ impl TransferGuard {
 
     /// Deadline check against the bytes already counted.
     fn on_tick(&self) -> bool {
-        self.check_bytes(self.base_bytes.get().saturating_add(self.phase_bytes.get()))
-            .is_ok()
+        self.check_bytes(self.total_bytes()).is_ok()
+    }
+
+    /// Bytes counted so far across completed and current phases.
+    fn total_bytes(&self) -> u64 {
+        self.base_bytes.get().saturating_add(self.phase_bytes.get())
     }
 
     /// Folds the finished phase's bytes into the running total.
@@ -1609,7 +1613,7 @@ impl TransferGuard {
         });
         callbacks.sideband_progress(move |_| self.on_tick());
         callbacks.push_negotiation(move |_updates| {
-            self.check_bytes(self.base_bytes.get().saturating_add(self.phase_bytes.get()))
+            self.check_bytes(self.total_bytes())
                 .map_err(|v| git2::Error::from_str(&v.reason()))
         });
         callbacks
