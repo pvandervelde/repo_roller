@@ -453,3 +453,101 @@ fn mirror_push_error_does_not_leak_token() {
     ));
     assert!(!op.contains(TOKEN) && !reason.contains(TOKEN));
 }
+
+// ---------------------------------------------------------------------------
+// TransferGuard accounting (kills mutants in total_bytes / begin_next_phase /
+// on_tick, which the libgit2 integration tests cannot observe directly)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn guard_total_bytes_starts_at_zero() {
+    let guard = TransferGuard::new(limits(300, 1000));
+    assert_eq!(guard.total_bytes(), 0);
+}
+
+#[test]
+fn guard_total_bytes_tracks_current_phase_progress() {
+    let guard = TransferGuard::new(limits(300, 1000));
+    assert!(guard.on_fetch_progress(100));
+    assert_eq!(guard.total_bytes(), 100);
+    assert!(guard.on_fetch_progress(250));
+    assert_eq!(guard.total_bytes(), 250);
+}
+
+#[test]
+fn guard_begin_next_phase_folds_bytes_into_base_and_resets_phase() {
+    let guard = TransferGuard::new(limits(300, 1000));
+    assert!(guard.on_fetch_progress(400));
+
+    guard.begin_next_phase();
+    assert_eq!(guard.total_bytes(), 400, "completed phase must be retained");
+
+    // New phase restarts at 0 but is added on top of the base.
+    assert!(guard.on_fetch_progress(100));
+    assert_eq!(guard.total_bytes(), 500);
+}
+
+#[test]
+fn guard_begin_next_phase_twice_accumulates_without_double_counting() {
+    let guard = TransferGuard::new(limits(300, 10_000));
+    assert!(guard.on_fetch_progress(300));
+    guard.begin_next_phase();
+    // Calling again without new progress must not add the old phase twice.
+    guard.begin_next_phase();
+    assert_eq!(guard.total_bytes(), 300);
+}
+
+#[test]
+fn guard_size_cap_applies_across_phases() {
+    let guard = TransferGuard::new(limits(300, 1000));
+    assert!(guard.on_fetch_progress(600));
+    guard.begin_next_phase();
+
+    // 600 + 400 == cap: allowed. 600 + 401: rejected.
+    assert!(guard.on_fetch_progress(400));
+    assert!(!guard.on_fetch_progress(401));
+    assert_eq!(
+        guard.violation.get(),
+        Some(TransferLimitViolation::SizeExceeded { limit: 1000 })
+    );
+}
+
+#[test]
+fn guard_on_tick_true_when_within_limits() {
+    let guard = TransferGuard::new(limits(300, 1000));
+    assert!(guard.on_fetch_progress(1000));
+    assert!(guard.on_tick());
+    assert!(guard.violation.get().is_none());
+}
+
+#[test]
+fn guard_on_tick_false_when_counted_bytes_exceed_cap() {
+    let guard = TransferGuard::new(limits(300, 1000));
+    assert!(!guard.on_fetch_progress(1001));
+    assert!(!guard.on_tick());
+}
+
+#[test]
+fn guard_on_tick_false_when_deadline_passed_and_records_timeout() {
+    let guard = TransferGuard::new(limits(0, u64::MAX));
+    assert!(!guard.on_tick());
+    assert!(matches!(
+        guard.violation.get(),
+        Some(TransferLimitViolation::Timeout { .. })
+    ));
+}
+
+#[test]
+fn guard_git_error_prefers_recorded_violation_over_libgit2_message() {
+    let guard = TransferGuard::new(limits(300, 10));
+    assert!(!guard.on_fetch_progress(11));
+    let err = git2::Error::from_str("callback returned error");
+    match guard.git_error("op", &err) {
+        SystemError::GitOperation { operation, reason } => {
+            assert_eq!(operation, "op");
+            assert!(reason.contains("size limit"), "{reason}");
+            assert!(!reason.contains("callback returned error"), "{reason}");
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
+}
