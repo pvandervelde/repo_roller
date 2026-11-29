@@ -108,12 +108,15 @@ The CLI resolves the requester login in this order:
 
 An empty or whitespace-only `GITHUB_ACTOR` is ignored. The value must be a valid GitHub
 login: 1 to 39 letters, digits, hyphens or underscores, not starting or ending with a hyphen
-or underscore and with no two hyphens or underscores next to each other, optionally
-followed by `[bot]` (for example `octocat`, `alice_acme` for an Enterprise Managed User, or
-`dependabot[bot]`). An invalid
-value (including an empty `--requested-by`) makes the command fail with an
-invalid-arguments error before any repository is created. The error does not echo the
-rejected value.
+and with no two hyphens next to each other, optionally followed by `[bot]` (for example
+`octocat`, `alice_acme` for an Enterprise Managed User, or `dependabot[bot]`). Underscores
+are allowed anywhere in the login.
+
+An invalid `--requested-by` value (including an empty one) makes the command fail with an
+invalid-arguments error before any repository is created, even if `GITHUB_ACTOR` is valid.
+The error does not echo the rejected value. An invalid `GITHUB_ACTOR` never fails the
+command: because the environment variable is not typed by you, RepoRoller logs a warning
+(without the value) and records `reporoller-cli` instead.
 
 ### Auditing who requested a repository
 

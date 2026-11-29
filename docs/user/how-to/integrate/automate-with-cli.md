@@ -137,7 +137,9 @@ repo-roller create --org myorg --repo my-repo --template rust-service \
   --requested-by octocat
 ```
 
-Without the flag or `GITHUB_ACTOR`, the requester is recorded as `reporoller-cli`. The
+Without the flag or `GITHUB_ACTOR`, the requester is recorded as `reporoller-cli`. An
+invalid `--requested-by` stops the command with an invalid-arguments error, whereas an
+invalid `GITHUB_ACTOR` only logs a warning and falls back to `reporoller-cli`. The
 value is self-asserted, not verified. See
 [Requester attribution](../../reference/cli/create.md#requester-attribution).
 

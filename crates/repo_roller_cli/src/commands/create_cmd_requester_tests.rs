@@ -92,11 +92,49 @@ fn invalid_flag_is_not_silently_replaced_by_default() {
 }
 
 #[test]
-fn invalid_env_value_is_invalid_arguments() {
-    let result = resolve_requested_by(None, Some("not a login"));
+fn invalid_env_value_falls_back_to_default_instead_of_failing() {
+    for bad in [
+        "not a login",
+        "a\nRequested-by: x",
+        "a<b>",
+        "-a",
+        "a--b",
+        &"a".repeat(40),
+    ] {
+        assert_eq!(
+            resolve_requested_by(None, Some(bad)).unwrap(),
+            "reporoller-cli",
+            "env {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn invalid_flag_still_errors_when_env_is_valid() {
+    let result = resolve_requested_by(Some("not a login"), Some("bob"));
     assert!(
         matches!(result, Err(Error::InvalidArguments(_))),
         "{result:?}"
+    );
+}
+
+#[test]
+fn valid_flag_is_used_even_when_env_is_invalid() {
+    assert_eq!(
+        resolve_requested_by(Some("alice"), Some("not a login")).unwrap(),
+        "alice"
+    );
+}
+
+#[test]
+fn underscore_logins_are_accepted_from_flag_and_env() {
+    assert_eq!(
+        resolve_requested_by(Some("_alice_"), None).unwrap(),
+        "_alice_"
+    );
+    assert_eq!(
+        resolve_requested_by(None, Some("alice_acme")).unwrap(),
+        "alice_acme"
     );
 }
 

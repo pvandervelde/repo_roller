@@ -27,7 +27,7 @@ use repo_roller_core::{
     RepositoryName, RepositoryRequester, SourceRepositoryReference, TemplateName,
 };
 use std::{collections::HashMap, fs, future::Future};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 #[cfg(test)]
 #[path = "create_cmd_tests.rs"]
@@ -229,7 +229,9 @@ pub struct CreateArgs {
     /// GitHub login recorded as the requester in the initial commit (ADR-012).
     ///
     /// Precedence: this flag, then the `GITHUB_ACTOR` environment variable,
-    /// then `reporoller-cli`. The value is self-asserted.
+    /// then `reporoller-cli`. An invalid value given here is an error; an invalid
+    /// `GITHUB_ACTOR` only logs a warning and falls back to `reporoller-cli`.
+    /// The value is self-asserted.
     #[arg(long, value_name = "LOGIN")]
     pub requested_by: Option<String>,
 }
@@ -239,25 +241,39 @@ pub struct CreateArgs {
 ///
 /// # Errors
 ///
-/// Returns [`Error::InvalidArguments`] if the chosen value is not a valid GitHub login.
+/// Returns [`Error::InvalidArguments`] only if an explicit `flag` is not a valid
+/// GitHub login (an empty `flag` is invalid). The error message never echoes the
+/// rejected value.
 ///
-/// An empty or whitespace-only `github_actor` is treated as unset. An empty
-/// `flag` is invalid. The error message never echoes the rejected value.
+/// `GITHUB_ACTOR` is ambient (set by the CI runner, not typed by the user), so an
+/// invalid value never fails the command: a warning is logged (without the raw
+/// value) and the default `reporoller-cli` is used. An empty or whitespace-only
+/// `github_actor` is treated as unset.
 pub(crate) fn resolve_requested_by(
     flag: Option<&str>,
     github_actor: Option<&str>,
 ) -> Result<String, Error> {
-    let (candidate, source) = match (flag, github_actor) {
-        (Some(value), _) => (value, "--requested-by"),
-        (None, Some(actor)) if !actor.trim().is_empty() => (actor, "GITHUB_ACTOR"),
-        _ => (DEFAULT_REQUESTER, "default"),
-    };
-    RepositoryRequester::new(candidate).map_err(|e| {
-        Error::InvalidArguments(format!(
-            "Invalid requester login from {source}: {e}. Expected a GitHub login (1-39 letters, digits, single hyphens or underscores, optionally ending in [bot])"
-        ))
-    })?;
-    Ok(candidate.to_string())
+    if let Some(value) = flag {
+        RepositoryRequester::new(value).map_err(|e| {
+            Error::InvalidArguments(format!(
+                "Invalid requester login from --requested-by: {e}. Expected a GitHub login (1-39 letters, digits, underscores or single hyphens, not starting or ending with a hyphen, optionally ending in [bot])"
+            ))
+        })?;
+        return Ok(value.to_string());
+    }
+
+    if let Some(actor) = github_actor.filter(|actor| !actor.trim().is_empty()) {
+        match RepositoryRequester::new(actor) {
+            Ok(_) => return Ok(actor.to_string()),
+            Err(e) => warn!(
+                error = %e,
+                fallback = DEFAULT_REQUESTER,
+                "GITHUB_ACTOR is not a valid GitHub login; using the default requester instead"
+            ),
+        }
+    }
+
+    Ok(DEFAULT_REQUESTER.to_string())
 }
 
 /// Requester recorded when neither `--requested-by` nor `GITHUB_ACTOR` is set.
