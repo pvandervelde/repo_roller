@@ -2144,11 +2144,7 @@ async fn create_source_only_mirror_repository(
         &default_branch,
         &mirror_branch,
         source_snapshot_dir.path(),
-        &mirror_snapshot_commit_message(
-            source.owner.as_ref(),
-            source.name.as_ref(),
-            &requester,
-        ),
+        &mirror_snapshot_commit_message(source.owner.as_ref(), source.name.as_ref(), &requester),
     )
     .map_err(RepoRollerError::System)?;
 

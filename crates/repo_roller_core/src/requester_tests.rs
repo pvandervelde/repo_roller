@@ -98,17 +98,7 @@ fn new_accepts_39_character_login_containing_underscore() {
 #[test]
 fn new_accepts_underscore_in_any_position() {
     for login in [
-        "_a",
-        "a_",
-        "_",
-        "__",
-        "a__b",
-        "a-_b",
-        "a_-b",
-        "_-a",
-        "a_[bot]",
-        "_a[bot]",
-        "_[bot]",
+        "_a", "a_", "_", "__", "a__b", "a-_b", "a_-b", "_-a", "a_[bot]", "_a[bot]", "_[bot]",
     ] {
         assert_eq!(
             RepositoryRequester::new(login).unwrap(),
