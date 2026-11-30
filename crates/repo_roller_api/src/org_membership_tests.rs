@@ -513,3 +513,62 @@ async fn resolve_cancelled_leader_does_not_leak_in_flight_entry() {
     let _ = tokio::time::timeout(Duration::from_millis(20), fut).await;
     assert_eq!(c.in_flight_len(), 0);
 }
+
+#[tokio::test]
+async fn resolve_with_source_reports_cache_for_a_fresh_entry() {
+    let (c, _clock) = cache(100);
+    c.insert("acme", "alice", true);
+    let (r, source) = c
+        .resolve_with_source("acme", "alice", || async {
+            panic!("must not run the check on a cache hit")
+        })
+        .await;
+    assert_eq!(r, Ok(true));
+    assert_eq!(source, ResolveSource::Cache);
+}
+
+#[tokio::test]
+async fn resolve_with_source_reports_one_fetched_and_the_rest_coalesced() {
+    let c = Arc::new(cache(100).0);
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..6 {
+        let c = c.clone();
+        set.spawn(async move {
+            c.resolve_with_source("acme", "alice", || async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(true)
+            })
+            .await
+        });
+    }
+    let mut fetched = 0;
+    let mut coalesced = 0;
+    let mut cached = 0;
+    while let Some(r) = set.join_next().await {
+        let (result, source) = r.unwrap();
+        assert_eq!(result, Ok(true));
+        match source {
+            ResolveSource::Fetched => fetched += 1,
+            ResolveSource::Coalesced => coalesced += 1,
+            ResolveSource::Cache => cached += 1,
+        }
+    }
+    assert_eq!(fetched, 1, "exactly one caller runs the upstream check");
+    assert_eq!(fetched + coalesced + cached, 6);
+    assert!(
+        coalesced >= 1,
+        "callers arriving mid-flight must be coalesced"
+    );
+}
+
+#[tokio::test]
+async fn resolve_with_source_reports_fetched_for_an_error_leader() {
+    let (c, _clock) = cache(100);
+    let (r, source) = c
+        .resolve_with_source("acme", "alice", || async {
+            Err(MembershipCheckError::Transport)
+        })
+        .await;
+    assert_eq!(r, Err(MembershipCheckError::Transport));
+    assert_eq!(source, ResolveSource::Fetched);
+}

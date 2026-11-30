@@ -10,7 +10,7 @@ Principals that have no GitHub login (callers using a raw GitHub App installatio
 
 ## Summary
 
-`organization_auth_middleware` previously let every authenticated caller through. It now requires the caller to be a member of `{org}`, checked with GitHub `GET /orgs/{org}/members/{login}` using the GitHub App installation token. Positive results are cached for 5 minutes and negative results for 60 seconds; errors are never cached. Concurrent cache misses for one user share a single GitHub call. Every denial (not a member, App not installed, GitHub error or timeout, invalid org or login) returns the same `403` with code `Forbidden` and message `Access denied`, so callers cannot tell the reasons apart. A new metric `org_membership_checks_total{result=member|non_member|error|cache_hit}` is exported. See ADR-014.
+`organization_auth_middleware` previously let every authenticated caller through. It now requires the caller to be a member of `{org}`, checked with GitHub `GET /orgs/{org}/members/{login}` using the GitHub App installation token. Positive results are cached for 5 minutes and negative results for 60 seconds; errors are never cached. Concurrent cache misses for one user share a single GitHub call. Every denial (not a member, App not installed, GitHub error or timeout, invalid org or login) returns the same `403` with code `Forbidden` and message `Access denied`, so callers cannot tell the reasons apart. A new metric `org_membership_checks_total{result=member|non_member|error|cache_hit|coalesced}` is exported. GitHub App installation tokens are now cached per organization for 50 minutes, so a membership-cache miss no longer mints a token each time. See ADR-014.
 
 ## Migration
 

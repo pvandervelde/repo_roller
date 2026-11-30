@@ -738,8 +738,42 @@ async fn membership_metrics_count_token_mint_failure_as_error() {
     assert_eq!(counter(&state, "error"), 1);
 }
 
+#[tokio::test]
+async fn membership_metrics_account_for_every_request_including_coalesced_waiters() {
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/orgs/acme/members/alice"))
+        .respond_with(ResponseTemplate::new(204).set_delay(Duration::from_millis(200)))
+        .mount(&mock)
+        .await;
+    let state = state_for(&mock);
+    let router = app(state.clone(), Arc::new(AtomicUsize::new(0)));
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..6 {
+        let r = router.clone();
+        set.spawn(async move { run_shared(&r, req("acme", Some(ctx(Some("alice"))))).await });
+    }
+    while let Some(status) = set.join_next().await {
+        assert_eq!(status.unwrap(), Status::IM_A_TEAPOT);
+    }
+    assert_eq!(
+        counter(&state, "member"),
+        1,
+        "only the leader hits upstream"
+    );
+    assert!(
+        counter(&state, "coalesced") >= 1,
+        "mid-flight waiters are counted"
+    );
+    let total: u64 = ["member", "non_member", "error", "cache_hit", "coalesced"]
+        .iter()
+        .map(|r| counter(&state, r))
+        .sum();
+    assert_eq!(total, 6, "every request is counted exactly once");
+}
+
 #[test]
-fn membership_metrics_are_registered_with_all_four_result_series_at_zero() {
+fn membership_metrics_are_registered_with_all_five_result_series_at_zero() {
     let state = AppState::default();
     let families = state.metrics_registry.gather();
     let family = families
@@ -754,7 +788,10 @@ fn membership_metrics_are_registered_with_all_four_result_series_at_zero() {
         .map(|l| l.value().to_string())
         .collect();
     results.sort();
-    assert_eq!(results, ["cache_hit", "error", "member", "non_member"]);
+    assert_eq!(
+        results,
+        ["cache_hit", "coalesced", "error", "member", "non_member"]
+    );
 }
 
 #[derive(Clone, Default)]

@@ -25,6 +25,7 @@ use std::env;
 mod errors;
 mod handlers;
 mod http_metrics;
+mod installation_token_cache;
 mod logging;
 mod middleware;
 mod models;
@@ -134,7 +135,7 @@ impl MetricsBundle {
         let org_membership_checks = prometheus::IntCounterVec::new(
             prometheus::Opts::new(
                 "org_membership_checks_total",
-                "Total organization membership authorization checks by result",
+                "Organization membership authorization decisions by result: member, non_member and error are upstream GitHub checks (one per coalesced group); cache_hit was served from the cache; coalesced shared another request's in-flight check",
             ),
             &["result"],
         )
@@ -233,8 +234,13 @@ pub struct AppState {
     /// HTTP client shared by all org membership checks (redirects disabled,
     /// 10s timeout), built once at startup.
     pub(crate) membership_http_client: reqwest::Client,
+    /// Per-org cache of GitHub App installation tokens (50 minute TTL), so a
+    /// membership-cache miss does not list installations and mint a token
+    /// every time. Errors are never cached; tokens are never logged.
+    pub(crate) installation_token_cache:
+        std::sync::Arc<crate::installation_token_cache::InstallationTokenCache>,
     /// Counter of membership authorization outcomes, registered as
-    /// `org_membership_checks_total{result=member|non_member|error|cache_hit}`.
+    /// `org_membership_checks_total{result=member|non_member|error|cache_hit|coalesced}`.
     pub(crate) org_membership_checks: prometheus::IntCounterVec,
     /// Counter of requests rejected by the rate limiter, registered against
     /// `metrics_registry` as `rate_limit_rejections_total`.
@@ -297,6 +303,8 @@ impl AppState {
             ),
             membership_cache: crate::org_membership::MembershipCache::shared_default(),
             membership_http_client: crate::org_membership::build_membership_client(),
+            installation_token_cache:
+                crate::installation_token_cache::InstallationTokenCache::shared_default(),
             org_membership_checks,
             rate_limit_rejections,
             rate_limit_tracked_keys,
@@ -329,6 +337,15 @@ impl AppState {
         cache: std::sync::Arc<crate::org_membership::MembershipCache>,
     ) -> Self {
         self.membership_cache = cache;
+        self
+    }
+
+    /// Replace the installation token cache (e.g. one with an injected clock).
+    pub fn with_installation_token_cache(
+        mut self,
+        cache: std::sync::Arc<crate::installation_token_cache::InstallationTokenCache>,
+    ) -> Self {
+        self.installation_token_cache = cache;
         self
     }
 
@@ -381,12 +398,15 @@ impl AppState {
         self
     }
 
-    /// Mint a GitHub App installation token for `org`.
+    /// Installation token for `org`.
     ///
-    /// In production this uses the stored `GitHubAuthService` (holding the App
-    /// credentials) to request a token from the GitHub API.
-    /// In tests the value set by `with_mock_installation_token` is returned
-    /// directly, bypassing the real App authentication flow.
+    /// In production this returns the token cached in
+    /// `installation_token_cache` (valid for at most 50 minutes) or, on a
+    /// miss, mints one through the stored `GitHubAuthService` (which lists the
+    /// App's installations and requests a token from GitHub) and caches it.
+    /// Errors are never cached. In tests the value set by
+    /// `with_mock_installation_token` is returned directly, bypassing both the
+    /// cache and the real App authentication flow.
     pub(crate) async fn get_installation_token(
         &self,
         org: &str,
@@ -396,15 +416,19 @@ impl AppState {
             return Ok(token.clone());
         }
         use auth_handler::UserAuthenticationService as _;
-        self.auth_service
-            .get_installation_token_for_org(org)
-            .await
-            .map_err(|e| {
-                crate::errors::ApiError::internal(format!(
-                    "Failed to get GitHub App installation token for organisation '{}': {}",
-                    org, e
-                ))
+        self.installation_token_cache
+            .get_or_mint(org, || async {
+                self.auth_service
+                    .get_installation_token_for_org(org)
+                    .await
+                    .map_err(|e| {
+                        crate::errors::ApiError::internal(format!(
+                            "Failed to get GitHub App installation token for organisation '{}': {}",
+                            org, e
+                        ))
+                    })
             })
+            .await
     }
 }
 
@@ -454,6 +478,8 @@ impl Default for AppState {
             ),
             membership_cache: crate::org_membership::MembershipCache::shared_default(),
             membership_http_client: crate::org_membership::build_membership_client(),
+            installation_token_cache:
+                crate::installation_token_cache::InstallationTokenCache::shared_default(),
             org_membership_checks,
             rate_limit_rejections,
             rate_limit_tracked_keys,

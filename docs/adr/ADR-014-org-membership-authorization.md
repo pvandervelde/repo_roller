@@ -36,7 +36,22 @@ A caller may use `/orgs/{org}/*` only if GitHub confirms they are a member of `{
    batch (about 1%) of the soonest-expiring entries is evicted.
 6. **Load control.** Concurrent misses for the same key are coalesced into one upstream call. One
    `reqwest::Client` (redirects disabled, 10s timeout) is built at startup and reused.
-7. **Observability.** `org_membership_checks_total{result=member|non_member|error|cache_hit}`.
+7. **Installation token cache.** Minting an installation token lists every installation of the
+   App and requests a fresh token, so it is not done per check. Tokens are cached per organization
+   (lowercased) for **50 minutes**; GitHub tokens last 60 minutes and the real expiry is not exposed
+   by the auth service, so the TTL leaves at least 10 minutes of validity. Errors are never cached,
+   concurrent mints for one org are coalesced, different orgs never wait on each other, tokens are
+   held as secrets and never logged, and the tracked-org map is bounded (1,024). The cache sits in
+   `AppState::get_installation_token`, so every caller benefits, not only the membership check.
+8. **Observability.** `org_membership_checks_total{result}` counts each request that reaches the
+   membership check exactly once:
+   - `member`, `non_member`, `error`: this request ran the upstream GitHub check. This is one per
+     coalesced group, not one per request, so it measures upstream calls.
+   - `cache_hit`: answered from a fresh cache entry, including the re-check made just before the
+     upstream call.
+   - `coalesced`: waited on another request's in-flight check and shared its outcome (member,
+     non-member or error).
+   The sum of the five series is the number of membership decisions.
 
 ## Consequences
 
@@ -48,8 +63,12 @@ A caller may use `/orgs/{org}/*` only if GitHub confirms they are a member of `{
   the positive TTL; a newly added member may wait up to 60 seconds.
 - **Accepted: per-process cache.** Replicas do not share results, so each pays its own upstream
   call per key, and a restart empties the cache. Consistent with ADR-003 and ADR-011.
-- Each cache miss costs one GitHub API call (and possibly a token mint), bounded by coalescing,
-  the TTLs and the rate limiter (ADR-011).
+- Each cache miss costs one GitHub API call, bounded by coalescing, the TTLs and the rate limiter
+  (ADR-011). The token mint (installation listing plus token request) happens at most once per org
+  per 50 minutes per process.
+- **Accepted: installation token reuse.** A cached token stays in use for up to 50 minutes even if
+  the App's installation permissions change meanwhile; a revoked token surfaces as a membership
+  `error` (denial) and is re-minted once the entry expires.
 - Only organization *membership* is checked. Team, role and per-repository permissions are not.
 - A GitHub outage denies uncached users (fail closed); cached members are unaffected until expiry.
 
@@ -67,7 +86,8 @@ A caller may use `/orgs/{org}/*` only if GitHub confirms they are a member of `{
 ## Implementation notes
 
 - Code: `crates/repo_roller_api/src/org_membership.rs` (`MembershipCache`, `resolve`,
-  `check_membership`, `build_membership_client`, `is_valid_org_and_login`) and
+  `check_membership`, `build_membership_client`, `is_valid_org_and_login`),
+  `crates/repo_roller_api/src/installation_token_cache.rs` (`InstallationTokenCache`) and
   `organization_auth_middleware` in `middleware.rs`; the cache, client and counter live on
   `AppState`.
 - `is_valid_org_and_login` allows `_` and `.`, intentionally broader than GitHub names; it only

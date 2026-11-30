@@ -22,6 +22,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -36,7 +37,17 @@ pub const DEFAULT_MAX_ENTRIES: usize = 10_000;
 /// Timeout applied to each membership request sent to GitHub.
 pub const MEMBERSHIP_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// Values of the `result` label of `org_membership_checks_total`.
-pub const MEMBERSHIP_CHECK_RESULTS: [&str; 4] = ["member", "non_member", "error", "cache_hit"];
+///
+/// * `member` / `non_member` / `error` - this request ran the upstream check
+///   (one per coalesced group, not per request).
+/// * `cache_hit` - answered from a fresh cache entry, including the re-check
+///   made just before the upstream call.
+/// * `coalesced` - waited on another request's in-flight check and shared its
+///   outcome (member, non-member or error).
+///
+/// Every request that reaches the membership check increments exactly one.
+pub const MEMBERSHIP_CHECK_RESULTS: [&str; 5] =
+    ["member", "non_member", "error", "cache_hit", "coalesced"];
 /// Maximum length in bytes of an org name or login accepted by validation.
 const MAX_SUBJECT_LEN: usize = 100;
 /// Public GitHub API base URL used when no override is configured.
@@ -77,6 +88,19 @@ type CacheMap = HashMap<CacheKey, CacheEntry>;
 /// upstream result (errors included, so a failing upstream is hit only once).
 type InFlightCell = Arc<tokio::sync::OnceCell<Result<bool, MembershipCheckError>>>;
 type InFlightMap = HashMap<CacheKey, InFlightCell>;
+
+/// How [`MembershipCache::resolve_with_source`] obtained its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolveSource {
+    /// A fresh cache entry (including the re-check made after joining the
+    /// in-flight slot); no upstream call was made.
+    Cache,
+    /// This caller ran the upstream check.
+    Fetched,
+    /// This caller awaited another caller's in-flight check and shared its
+    /// outcome.
+    Coalesced,
+}
 
 /// Bounded TTL cache of organization membership results.
 ///
@@ -191,6 +215,7 @@ impl MembershipCache {
     ///
     /// Cancel-safe: if the caller running `check` is dropped, a waiting caller
     /// takes over, and no in-flight state is leaked.
+    #[cfg(test)]
     pub async fn resolve<F, Fut>(
         &self,
         org: &str,
@@ -201,16 +226,37 @@ impl MembershipCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<bool, MembershipCheckError>>,
     {
+        self.resolve_with_source(org, login, check).await.0
+    }
+
+    /// Like `resolve`, additionally reporting how the answer was obtained so
+    /// callers can account for it accurately (see [`ResolveSource`]).
+    pub async fn resolve_with_source<F, Fut>(
+        &self,
+        org: &str,
+        login: &str,
+        check: F,
+    ) -> (Result<bool, MembershipCheckError>, ResolveSource)
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<bool, MembershipCheckError>>,
+    {
         if let Some(cached) = self.get(org, login) {
-            return Ok(cached);
+            return (Ok(cached), ResolveSource::Cache);
         }
         let guard = self.join_in_flight(cache_key(org, login));
+        // Only the caller whose initialiser runs is the leader; everyone else
+        // awaits the leader's result. Atomics keep the future `Send`.
+        let ran_init = AtomicBool::new(false);
+        let rechecked_hit = AtomicBool::new(false);
         let result = guard
             .cell
             .get_or_init(|| async {
+                ran_init.store(true, Ordering::Relaxed);
                 // A previous leader may have finished between our cache miss
                 // and joining the slot.
                 if let Some(cached) = self.get(org, login) {
+                    rechecked_hit.store(true, Ordering::Relaxed);
                     return Ok(cached);
                 }
                 let outcome = check().await;
@@ -222,7 +268,14 @@ impl MembershipCache {
             .await
             .clone();
         drop(guard);
-        result
+        let source = if !ran_init.load(Ordering::Relaxed) {
+            ResolveSource::Coalesced
+        } else if rechecked_hit.load(Ordering::Relaxed) {
+            ResolveSource::Cache
+        } else {
+            ResolveSource::Fetched
+        };
+        (result, source)
     }
 
     fn join_in_flight(&self, key: CacheKey) -> InFlightGuard<'_> {

@@ -34,6 +34,7 @@ use serde_json::json;
 use tracing::Instrument;
 
 use crate::errors::{ErrorDetails, ErrorResponse};
+use crate::org_membership::ResolveSource;
 use crate::AppState;
 use repo_roller_core::AuthenticationError;
 
@@ -393,26 +394,32 @@ fn authenticated_login(request: &Request) -> Option<String> {
 /// check. Definitive answers are cached; errors are not.
 /// Returns `false` (deny) on every failure.
 async fn is_org_member(state: &AppState, org: &str, login: &str) -> bool {
-    if let Some(cached) = state.membership_cache.get(org, login) {
-        record_membership_result(state, "cache_hit");
-        tracing::debug!(
-            org = org,
-            login = login,
-            cached_member = cached,
-            "org membership served from cache"
-        );
-        return cached;
-    }
-    let outcome = state
+    let (outcome, source) = state
         .membership_cache
-        .resolve(org, login, || fetch_membership(state, org, login))
+        .resolve_with_source(org, login, || fetch_membership(state, org, login))
         .await;
+    // `Fetched` is recorded by `fetch_membership` (member/non_member/error).
+    match source {
+        ResolveSource::Cache => record_membership_result(state, "cache_hit"),
+        ResolveSource::Coalesced => record_membership_result(state, "coalesced"),
+        ResolveSource::Fetched => {}
+    }
     match outcome {
-        Ok(is_member) => is_member,
+        Ok(is_member) => {
+            if source == ResolveSource::Cache {
+                tracing::debug!(
+                    org = ?org,
+                    login = ?login,
+                    cached_member = is_member,
+                    "org membership served from cache"
+                );
+            }
+            is_member
+        }
         Err(e) => {
             tracing::warn!(
-                org = org,
-                login = login,
+                org = ?org,
+                login = ?login,
                 error = %e,
                 "org membership denied: check failed"
             );
@@ -438,8 +445,8 @@ async fn fetch_membership(
     let outcome = async {
         let token = state.get_installation_token(org).await.map_err(|_| {
             tracing::warn!(
-                org = org,
-                login = login,
+                org = ?org,
+                login = ?login,
                 "org membership denied: installation token unavailable"
             );
             crate::org_membership::MembershipCheckError::Transport
@@ -509,8 +516,8 @@ pub async fn organization_auth_middleware(
     }
     if !is_org_member(&state, &org, &login).await {
         tracing::debug!(
-            org = org,
-            login = login,
+            org = ?org,
+            login = ?login,
             "org access denied: not a confirmed member"
         );
         return org_access_denied();
