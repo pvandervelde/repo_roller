@@ -389,37 +389,80 @@ fn authenticated_login(request: &Request) -> Option<String> {
 }
 
 /// Resolve whether `login` belongs to `org`: cache first, then GitHub with an
-/// installation token. Definitive answers are cached; errors are not.
+/// installation token. Concurrent misses for the same key share one upstream
+/// check. Definitive answers are cached; errors are not.
 /// Returns `false` (deny) on every failure.
 async fn is_org_member(state: &AppState, org: &str, login: &str) -> bool {
     if let Some(cached) = state.membership_cache.get(org, login) {
-        tracing::debug!(cached_member = cached, "org membership served from cache");
+        record_membership_result(state, "cache_hit");
+        tracing::debug!(
+            org = org,
+            login = login,
+            cached_member = cached,
+            "org membership served from cache"
+        );
         return cached;
     }
-    let token = match state.get_installation_token(org).await {
-        Ok(token) => token,
-        Err(_) => {
-            tracing::warn!("org membership denied: installation token unavailable");
-            return false;
-        }
-    };
-    match crate::org_membership::check_membership(
-        state.github_api_base_url.as_deref(),
-        &token,
-        org,
-        login,
-    )
-    .await
-    {
-        Ok(is_member) => {
-            state.membership_cache.insert(org, login, is_member);
-            is_member
-        }
+    let outcome = state
+        .membership_cache
+        .resolve(org, login, || fetch_membership(state, org, login))
+        .await;
+    match outcome {
+        Ok(is_member) => is_member,
         Err(e) => {
-            tracing::warn!(error = %e, "org membership denied: check failed");
+            tracing::warn!(
+                org = org,
+                login = login,
+                error = %e,
+                "org membership denied: check failed"
+            );
             false
         }
     }
+}
+
+fn record_membership_result(state: &AppState, result: &str) {
+    state
+        .org_membership_checks
+        .with_label_values(&[result])
+        .inc();
+}
+
+/// One upstream membership check (token mint plus GitHub call); records the
+/// `member` / `non_member` / `error` metric. Runs once per coalesced group.
+async fn fetch_membership(
+    state: &AppState,
+    org: &str,
+    login: &str,
+) -> Result<bool, crate::org_membership::MembershipCheckError> {
+    let outcome = async {
+        let token = state.get_installation_token(org).await.map_err(|_| {
+            tracing::warn!(
+                org = org,
+                login = login,
+                "org membership denied: installation token unavailable"
+            );
+            crate::org_membership::MembershipCheckError::Transport
+        })?;
+        crate::org_membership::check_membership(
+            &state.membership_http_client,
+            state.github_api_base_url.as_deref(),
+            &token,
+            org,
+            login,
+        )
+        .await
+    }
+    .await;
+    record_membership_result(
+        state,
+        match outcome {
+            Ok(true) => "member",
+            Ok(false) => "non_member",
+            Err(_) => "error",
+        },
+    );
+    outcome
 }
 
 /// Organization authorization middleware (issue #349).
@@ -457,15 +500,19 @@ pub async fn organization_auth_middleware(
         Err(_) => None,
     };
     let Some(org) = org else {
-        tracing::debug!("org access denied: missing org path parameter");
+        tracing::debug!(login = ?login, "org access denied: missing org path parameter");
         return org_access_denied();
     };
     if !crate::org_membership::is_valid_org_and_login(&org, &login) {
-        tracing::debug!("org access denied: invalid org or login");
+        tracing::debug!(org = ?org, login = ?login, "org access denied: invalid org or login");
         return org_access_denied();
     }
     if !is_org_member(&state, &org, &login).await {
-        tracing::debug!("org access denied: not a confirmed member");
+        tracing::debug!(
+            org = org,
+            login = login,
+            "org access denied: not a confirmed member"
+        );
         return org_access_denied();
     }
     next.run(request).await

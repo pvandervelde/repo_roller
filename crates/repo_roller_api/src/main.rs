@@ -60,6 +60,7 @@ struct MetricsBundle {
     github_api_metrics: std::sync::Arc<dyn github_client::GitHubApiMetrics>,
     rate_limit_rejections: prometheus::IntCounterVec,
     rate_limit_tracked_keys: prometheus::IntGaugeVec,
+    org_membership_checks: prometheus::IntCounterVec,
 }
 
 impl MetricsBundle {
@@ -128,6 +129,23 @@ impl MetricsBundle {
             rate_limit_tracked_keys.with_label_values(&[scope]).set(0);
         }
 
+        // Outcome of each organization membership authorization decision
+        // (issue #349). `result` is a closed set; never labelled by org or login.
+        let org_membership_checks = prometheus::IntCounterVec::new(
+            prometheus::Opts::new(
+                "org_membership_checks_total",
+                "Total organization membership authorization checks by result",
+            ),
+            &["result"],
+        )
+        .expect("Failed to create org membership checks counter");
+        registry
+            .register(Box::new(org_membership_checks.clone()))
+            .expect("Failed to register org membership checks counter");
+        for result in crate::org_membership::MEMBERSHIP_CHECK_RESULTS {
+            org_membership_checks.with_label_values(&[result]);
+        }
+
         Self {
             registry: std::sync::Arc::new(registry),
             event_metrics,
@@ -136,6 +154,7 @@ impl MetricsBundle {
             github_api_metrics,
             rate_limit_rejections,
             rate_limit_tracked_keys,
+            org_membership_checks,
         }
     }
 }
@@ -211,6 +230,12 @@ pub struct AppState {
     /// Cache of organization membership results used by
     /// `organization_auth_middleware` (issue #349).
     pub(crate) membership_cache: std::sync::Arc<crate::org_membership::MembershipCache>,
+    /// HTTP client shared by all org membership checks (redirects disabled,
+    /// 10s timeout), built once at startup.
+    pub(crate) membership_http_client: reqwest::Client,
+    /// Counter of membership authorization outcomes, registered as
+    /// `org_membership_checks_total{result=member|non_member|error|cache_hit}`.
+    pub(crate) org_membership_checks: prometheus::IntCounterVec,
     /// Counter of requests rejected by the rate limiter, registered against
     /// `metrics_registry` as `rate_limit_rejections_total`.
     pub(crate) rate_limit_rejections: prometheus::IntCounterVec,
@@ -247,6 +272,7 @@ impl AppState {
             github_api_metrics,
             rate_limit_rejections,
             rate_limit_tracked_keys,
+            org_membership_checks,
         } = MetricsBundle::new();
         Self {
             metadata_repository_name: metadata_repository_name.into(),
@@ -270,6 +296,8 @@ impl AppState {
                 ),
             ),
             membership_cache: crate::org_membership::MembershipCache::shared_default(),
+            membership_http_client: crate::org_membership::build_membership_client(),
+            org_membership_checks,
             rate_limit_rejections,
             rate_limit_tracked_keys,
             #[cfg(test)]
@@ -400,6 +428,7 @@ impl Default for AppState {
             github_api_metrics,
             rate_limit_rejections,
             rate_limit_tracked_keys,
+            org_membership_checks,
         } = MetricsBundle::new();
         Self {
             metadata_repository_name: ".reporoller".to_string(),
@@ -424,6 +453,8 @@ impl Default for AppState {
                 ),
             ),
             membership_cache: crate::org_membership::MembershipCache::shared_default(),
+            membership_http_client: crate::org_membership::build_membership_client(),
+            org_membership_checks,
             rate_limit_rejections,
             rate_limit_tracked_keys,
             mock_installation_token: None,

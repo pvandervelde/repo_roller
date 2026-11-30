@@ -9,6 +9,10 @@
 //!   keyed by `(org lowercase, login lowercase)`. Positive results live for
 //!   `positive_ttl`, negative results for the (shorter) `negative_ttl`.
 //!   Errors are never cached (callers simply do not call `insert`).
+//! * [`MembershipCache::resolve`] - coalesces concurrent cache misses for the
+//!   same `(org, login)` so N parallel requests cause a single upstream check.
+//! * [`build_membership_client`] - the one shared `reqwest::Client` (redirects
+//!   disabled, 10s timeout) built at startup and reused for every check.
 //! * [`check_membership`] - asks GitHub `GET /orgs/{org}/members/{login}`
 //!   using an installation token. Only `204` (member) and `404` (not a
 //!   member) are definitive; every other outcome, including redirects, is an
@@ -17,6 +21,7 @@
 //!   following it would query the *public* members endpoint instead.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -30,6 +35,8 @@ pub const DEFAULT_NEGATIVE_TTL_SECS: u64 = 60;
 pub const DEFAULT_MAX_ENTRIES: usize = 10_000;
 /// Timeout applied to each membership request sent to GitHub.
 pub const MEMBERSHIP_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Values of the `result` label of `org_membership_checks_total`.
+pub const MEMBERSHIP_CHECK_RESULTS: [&str; 4] = ["member", "non_member", "error", "cache_hit"];
 /// Maximum length in bytes of an org name or login accepted by validation.
 const MAX_SUBJECT_LEN: usize = 100;
 /// Public GitHub API base URL used when no override is configured.
@@ -66,17 +73,44 @@ struct CacheEntry {
 type CacheKey = (String, String);
 type CacheMap = HashMap<CacheKey, CacheEntry>;
 
+/// Shared slot through which concurrent callers for one key receive the same
+/// upstream result (errors included, so a failing upstream is hit only once).
+type InFlightCell = Arc<tokio::sync::OnceCell<Result<bool, MembershipCheckError>>>;
+type InFlightMap = HashMap<CacheKey, InFlightCell>;
+
 /// Bounded TTL cache of organization membership results.
 ///
 /// Keys are `(org, login)` compared ASCII case-insensitively (GitHub logins
 /// are case-insensitive). The cache never holds more than
 /// `config.max_entries` entries: when full, expired entries are reclaimed
-/// first, then the entry closest to expiry is evicted. Time comes from an
-/// injected [`Clock`] so tests never sleep.
+/// first, then a batch (about 1% of `max_entries`, at least one) of the entries
+/// closest to expiry is evicted so overflow handling is amortised. Time comes
+/// from an injected [`Clock`] so tests never sleep.
 pub struct MembershipCache {
     config: MembershipCacheConfig,
     clock: Arc<dyn Clock>,
     entries: Mutex<CacheMap>,
+    in_flight: Mutex<InFlightMap>,
+}
+
+/// Removes this caller's interest in an in-flight slot when dropped (normal
+/// completion or cancellation); the last interested caller removes the slot.
+struct InFlightGuard<'a> {
+    map: &'a Mutex<InFlightMap>,
+    key: CacheKey,
+    cell: InFlightCell,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        // Count 2 = the map's reference plus ours: nobody else is waiting.
+        if let Some(current) = map.get(&self.key) {
+            if Arc::ptr_eq(current, &self.cell) && Arc::strong_count(&self.cell) <= 2 {
+                map.remove(&self.key);
+            }
+        }
+    }
 }
 
 fn cache_key(org: &str, login: &str) -> CacheKey {
@@ -100,6 +134,7 @@ impl MembershipCache {
             config,
             clock,
             entries: Mutex::new(HashMap::new()),
+            in_flight: Mutex::new(HashMap::new()),
         }
     }
 
@@ -148,6 +183,75 @@ impl MembershipCache {
         );
     }
 
+    /// Resolve membership for `(org, login)`: a fresh cached value is returned
+    /// directly; otherwise exactly one of the concurrent callers for the same
+    /// key runs `check` while the rest await and share its result. A definitive
+    /// `Ok` result is cached; errors are shared with the current waiters but
+    /// never cached. Callers for different keys never wait on each other.
+    ///
+    /// Cancel-safe: if the caller running `check` is dropped, a waiting caller
+    /// takes over, and no in-flight state is leaked.
+    pub async fn resolve<F, Fut>(
+        &self,
+        org: &str,
+        login: &str,
+        check: F,
+    ) -> Result<bool, MembershipCheckError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<bool, MembershipCheckError>>,
+    {
+        if let Some(cached) = self.get(org, login) {
+            return Ok(cached);
+        }
+        let guard = self.join_in_flight(cache_key(org, login));
+        let result = guard
+            .cell
+            .get_or_init(|| async {
+                // A previous leader may have finished between our cache miss
+                // and joining the slot.
+                if let Some(cached) = self.get(org, login) {
+                    return Ok(cached);
+                }
+                let outcome = check().await;
+                if let Ok(is_member) = outcome {
+                    self.insert(org, login, is_member);
+                }
+                outcome
+            })
+            .await
+            .clone();
+        drop(guard);
+        result
+    }
+
+    fn join_in_flight(&self, key: CacheKey) -> InFlightGuard<'_> {
+        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let reusable = map
+            .get(&key)
+            // A finished failure must not be replayed to later arrivals.
+            .filter(|cell| !matches!(cell.get(), Some(Err(_))))
+            .cloned();
+        let cell = reusable.unwrap_or_else(|| {
+            let fresh = InFlightCell::default();
+            map.insert(key.clone(), fresh.clone());
+            fresh
+        });
+        InFlightGuard {
+            map: &self.in_flight,
+            key,
+            cell,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn in_flight_len(&self) -> usize {
+        self.in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
     /// Number of entries currently stored (expired entries may still count
     /// until they are reclaimed).
     pub fn len(&self) -> usize {
@@ -161,29 +265,36 @@ impl MembershipCache {
 }
 
 /// Ensure there is space for one more entry: drop expired entries, then, if
-/// still full, evict the entry that expires soonest.
+/// still full, evict a batch of the soonest-expiring entries (about 1% of
+/// `max_entries`, at least enough to make room) so the O(n log n) scan is
+/// amortised over many inserts instead of paid on every overflow.
 fn make_room(entries: &mut CacheMap, max_entries: usize, now: Duration) {
     if entries.len() < max_entries {
         return;
     }
     entries.retain(|_, e| now < e.expires_at);
-    while entries.len() >= max_entries {
-        let soonest = entries
-            .iter()
-            .min_by_key(|(_, e)| e.expires_at)
-            .map(|(k, _)| k.clone());
-        match soonest {
-            Some(k) => {
-                entries.remove(&k);
-            }
-            None => break,
-        }
+    if entries.len() < max_entries {
+        return;
+    }
+    let needed = entries.len() + 1 - max_entries;
+    let batch = needed.max(max_entries / 100).min(entries.len());
+    let mut by_expiry: Vec<(Duration, CacheKey)> = entries
+        .iter()
+        .map(|(k, e)| (e.expires_at, k.clone()))
+        .collect();
+    by_expiry.sort_unstable_by_key(|(expires_at, _)| *expires_at);
+    for (_, key) in by_expiry.into_iter().take(batch) {
+        entries.remove(&key);
     }
 }
 
 /// `true` only when both `org` and `login` are safe to place in a GitHub API
 /// URL path segment: non-empty, at most 100 bytes, only ASCII alphanumerics,
 /// `-`, `_` and `.`, and containing no `..` sequence.
+///
+/// Allowing `_` and `.` is intentionally broader than real GitHub names (which
+/// permit only alphanumerics and single hyphens): the check only has to make the
+/// value safe as a URL path segment, and GitHub answers `404` for unknown names.
 ///
 /// Rejecting `/`, `%`, `?`, `#`, whitespace, control and non-ASCII characters
 /// means neither value can alter the request path, query or host. A lone `.`
@@ -205,8 +316,6 @@ fn is_valid_subject(value: &str) -> bool {
 /// Reason a membership check produced no definitive answer. Always a denial.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MembershipCheckError {
-    /// The HTTP client could not be built.
-    Client,
     /// The request failed (network error or timeout).
     Transport,
     /// GitHub answered with a status other than 204 or 404 (includes 3xx).
@@ -216,7 +325,6 @@ pub enum MembershipCheckError {
 impl std::fmt::Display for MembershipCheckError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Client => write!(f, "could not build HTTP client"),
             Self::Transport => write!(f, "membership request failed"),
             Self::UnexpectedStatus(s) => write!(f, "unexpected status {s} from GitHub"),
         }
@@ -225,11 +333,28 @@ impl std::fmt::Display for MembershipCheckError {
 
 impl std::error::Error for MembershipCheckError {}
 
+/// Build the HTTP client shared by every membership check: redirects disabled
+/// and [`MEMBERSHIP_REQUEST_TIMEOUT`] applied. Call once at startup and reuse
+/// the client (it is cheap to clone and pools connections).
+///
+/// # Panics
+///
+/// Panics if the TLS backend cannot be initialised, which is a startup
+/// misconfiguration rather than a recoverable per-request condition.
+pub fn build_membership_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(MEMBERSHIP_REQUEST_TIMEOUT)
+        .build()
+        .expect("Failed to build membership HTTP client")
+}
+
 /// Ask GitHub whether `login` is a member of `org` via
 /// `GET {base_url}/orgs/{org}/members/{login}` authenticated with
 /// `installation_token`.
 ///
-/// `org` and `login` MUST already satisfy [`is_valid_org_and_login`].
+/// `client` MUST be the one from [`build_membership_client`] (no redirects, 10s
+/// timeout). `org` and `login` MUST already satisfy [`is_valid_org_and_login`].
 ///
 /// Returns `Ok(true)` for `204`, `Ok(false)` for `404`. Redirects are not
 /// followed and a `302` is an error. The request times out after
@@ -240,16 +365,12 @@ impl std::error::Error for MembershipCheckError {}
 /// [`MembershipCheckError`] for any other outcome; callers must deny access
 /// and must not cache the result.
 pub async fn check_membership(
+    client: &reqwest::Client,
     base_url: Option<&str>,
     installation_token: &str,
     org: &str,
     login: &str,
 ) -> Result<bool, MembershipCheckError> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(MEMBERSHIP_REQUEST_TIMEOUT)
-        .build()
-        .map_err(|_| MembershipCheckError::Client)?;
     let base = base_url
         .unwrap_or(DEFAULT_GITHUB_API_BASE_URL)
         .trim_end_matches('/');

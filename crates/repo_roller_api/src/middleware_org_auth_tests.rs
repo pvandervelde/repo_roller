@@ -642,3 +642,210 @@ async fn invalid_login_is_never_answered_from_cache_or_stored() {
     assert_denied(&o, "invalid login");
     assert_eq!(cache.len(), 0);
 }
+
+// ---------------------------------------------------------------------------
+// Review follow-ups (#349): request coalescing, metrics, structured logs,
+// missing path parameter handling
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn concurrent_cache_misses_for_one_key_cause_a_single_upstream_check() {
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/orgs/acme/members/alice"))
+        .respond_with(ResponseTemplate::new(204).set_delay(Duration::from_millis(300)))
+        .mount(&mock)
+        .await;
+    let router = app(state_for(&mock), Arc::new(AtomicUsize::new(0)));
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..20 {
+        let r = router.clone();
+        set.spawn(async move { run_shared(&r, req("acme", Some(ctx(Some("alice"))))).await });
+    }
+    while let Some(status) = set.join_next().await {
+        assert_eq!(status.unwrap(), Status::IM_A_TEAPOT);
+    }
+    assert_eq!(member_calls(&mock).await, 1, "must coalesce to one check");
+}
+
+#[tokio::test]
+async fn concurrent_misses_for_different_keys_are_not_coalesced() {
+    let mock = MockServer::start().await;
+    mount_any_member(&mock, 204).await;
+    let router = app(state_for(&mock), Arc::new(AtomicUsize::new(0)));
+    let mut set = tokio::task::JoinSet::new();
+    for login in ["alice", "bob", "carol"] {
+        let r = router.clone();
+        set.spawn(async move { run_shared(&r, req("acme", Some(ctx(Some(login))))).await });
+    }
+    while let Some(status) = set.join_next().await {
+        assert_eq!(status.unwrap(), Status::IM_A_TEAPOT);
+    }
+    assert_eq!(member_calls(&mock).await, 3);
+}
+
+#[tokio::test]
+async fn coalesced_upstream_error_denies_every_waiter_and_is_not_cached() {
+    let mock = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/orgs/acme/members/alice"))
+        .respond_with(ResponseTemplate::new(500).set_delay(Duration::from_millis(200)))
+        .mount(&mock)
+        .await;
+    let (state, _clock, cache) = clocked_state_for(&mock, ttl_config(100));
+    let router = app(state, Arc::new(AtomicUsize::new(0)));
+    let mut set = tokio::task::JoinSet::new();
+    for _ in 0..5 {
+        let r = router.clone();
+        set.spawn(async move { run_shared(&r, req("acme", Some(ctx(Some("alice"))))).await });
+    }
+    while let Some(status) = set.join_next().await {
+        assert_eq!(status.unwrap(), Status::FORBIDDEN);
+    }
+    assert_eq!(cache.len(), 0, "errors must never be cached");
+}
+
+fn counter(state: &AppState, result: &str) -> u64 {
+    state
+        .org_membership_checks
+        .with_label_values(&[result])
+        .get()
+}
+
+#[tokio::test]
+async fn membership_metrics_count_member_cache_hit_non_member_and_error() {
+    let mock = MockServer::start().await;
+    mount_member(&mock, "acme", "alice", 204).await;
+    mount_member(&mock, "acme", "bob", 404).await;
+    mount_member(&mock, "acme", "carol", 500).await;
+    let state = state_for(&mock);
+    let router = app(state.clone(), Arc::new(AtomicUsize::new(0)));
+    for login in ["alice", "alice", "bob", "carol"] {
+        run_shared(&router, req("acme", Some(ctx(Some(login))))).await;
+    }
+    assert_eq!(counter(&state, "member"), 1);
+    assert_eq!(counter(&state, "cache_hit"), 1);
+    assert_eq!(counter(&state, "non_member"), 1);
+    assert_eq!(counter(&state, "error"), 1);
+}
+
+#[tokio::test]
+async fn membership_metrics_count_token_mint_failure_as_error() {
+    let mock = MockServer::start().await;
+    let state = AppState::default().with_github_api_base_url(mock.uri());
+    let router = app(state.clone(), Arc::new(AtomicUsize::new(0)));
+    run_shared(&router, req("acme", Some(ctx(Some("alice"))))).await;
+    assert_eq!(counter(&state, "error"), 1);
+}
+
+#[test]
+fn membership_metrics_are_registered_with_all_four_result_series_at_zero() {
+    let state = AppState::default();
+    let families = state.metrics_registry.gather();
+    let family = families
+        .iter()
+        .find(|f| f.name() == "org_membership_checks_total")
+        .expect("org_membership_checks_total must be registered");
+    let mut results: Vec<String> = family
+        .get_metric()
+        .iter()
+        .flat_map(|m| m.get_label().iter())
+        .filter(|l| l.name() == "result")
+        .map(|l| l.value().to_string())
+        .collect();
+    results.sort();
+    assert_eq!(results, ["cache_hit", "error", "member", "non_member"]);
+}
+
+#[derive(Clone, Default)]
+struct LogBuf(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+    type Writer = LogBuf;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn denial_logs_carry_org_and_login_as_fields_but_response_body_does_not() {
+    let buf = LogBuf::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(buf.clone())
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    // Other tests may have cached callsite interest under a different dispatcher.
+    tracing::callsite::rebuild_interest_cache();
+    let mock = MockServer::start().await;
+    mount_member(&mock, "logorg", "loguser", 404).await;
+    let o = run(state_for(&mock), req("logorg", Some(ctx(Some("loguser"))))).await;
+    assert_denied(&o, "non-member");
+    let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("org=\"logorg\""), "org field missing: {logs}");
+    assert!(
+        logs.contains("login=\"loguser\""),
+        "login field missing: {logs}"
+    );
+    let body = String::from_utf8(o.body).unwrap();
+    assert!(!body.contains("logorg") && !body.contains("loguser"));
+}
+
+#[tokio::test]
+async fn route_without_org_path_parameter_is_forbidden() {
+    let mock = MockServer::start().await;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let h = hits.clone();
+    let router = Router::new()
+        .route(
+            "/data",
+            get(move || {
+                let h = h.clone();
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    Status::OK
+                }
+            }),
+        )
+        .layer(axum_mw::from_fn_with_state(
+            state_for(&mock),
+            organization_auth_middleware,
+        ));
+    let mut r = HttpRequest::builder()
+        .uri("/data")
+        .body(Body::empty())
+        .unwrap();
+    r.extensions_mut().insert(ctx(Some("alice")));
+    assert_eq!(run_shared(&router, r).await, Status::FORBIDDEN);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert_eq!(member_calls(&mock).await, 0);
+}
+
+#[tokio::test]
+async fn route_with_differently_named_path_parameter_is_forbidden() {
+    let mock = MockServer::start().await;
+    let router = Router::new()
+        .route("/x/{other}", get(|| async { Status::OK }))
+        .layer(axum_mw::from_fn_with_state(
+            state_for(&mock),
+            organization_auth_middleware,
+        ));
+    let mut r = HttpRequest::builder()
+        .uri("/x/acme")
+        .body(Body::empty())
+        .unwrap();
+    r.extensions_mut().insert(ctx(Some("alice")));
+    assert_eq!(run_shared(&router, r).await, Status::FORBIDDEN);
+    assert_eq!(member_calls(&mock).await, 0);
+}
