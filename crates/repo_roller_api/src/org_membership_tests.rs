@@ -404,3 +404,19 @@ fn full_cache_evicts_expired_entries_before_fresh_ones() {
     assert_eq!(c.get("acme", "fresh"), Some(true), "fresh entry evicted");
     assert_eq!(c.get("acme", "newcomer"), Some(true));
 }
+
+#[test]
+fn membership_check_error_display_names_each_variant() {
+    assert_eq!(
+        MembershipCheckError::Client.to_string(),
+        "could not build HTTP client"
+    );
+    assert_eq!(
+        MembershipCheckError::Transport.to_string(),
+        "membership request failed"
+    );
+    assert_eq!(
+        MembershipCheckError::UnexpectedStatus(302).to_string(),
+        "unexpected status 302 from GitHub"
+    );
+}
