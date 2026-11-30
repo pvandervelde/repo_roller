@@ -395,6 +395,25 @@ Add to this whenever a reusable component becomes "the standard way".
   `configuration::apply_repository_configuration` only when at least one of
   the 3 new fields is `Some` on `merged_config.actions`.
 
+- **`repo_roller_core::git::GitTransferLimits` / `TransferLimitViolation` /
+  `TransferLimitChecker`** — resource limits for blocking git network
+  transfers (threat T5.1, #347)
+  Location: `repo_roller_core/src/git.rs`
+  Key exports: `GitTransferLimits { timeout, max_transfer_bytes }` (default
+  600 s / 2 GiB; pure `evaluate(elapsed, bytes)`), `TransferLimitViolation`
+  (`Timeout` / `SizeExceeded`, `reason()`), `TransferLimitChecker::check(bytes)`,
+  and `mirror_clone_with_limits` / `mirror_push_with_limits` /
+  `shallow_clone_working_tree_with_limits` (the un-suffixed functions delegate
+  with the defaults)
+  Notes: Fetches abort from libgit2 `transfer_progress` / `sideband_progress`
+  callbacks; the violation is recorded in a private `TransferGuard` so the
+  resulting `SystemError::GitOperation` reason names the limit. Push cannot be
+  aborted mid-upload by libgit2, so it pre-flights the object-store size and
+  checks the deadline in negotiation/sideband callbacks. libgit2 server
+  connect/read timeouts are set once per process. `mirror_push` now enumerates
+  explicit per-ref refspecs (libgit2 does not expand `refs/*` globs on push)
+  and skips GitHub-hidden `refs/pull/*`.
+
 - **`repo_roller_core::git::mirror_clone` / `mirror_push` /
   `shallow_clone_working_tree` / `create_snapshot_branch`** — local-git
   primitives for the two mirror modes (no GitHub API calls)

@@ -273,6 +273,7 @@ RepoRoller operates as a GitHub App that creates and configures repositories bas
 - Resource limits and quotas for all operations
 - Request rate limiting and throttling
 - Timeout enforcement for long-running operations
+- Git network transfers (mirror clone, mirror push, shallow clone) are bounded by `GitTransferLimits` (default 10 minute deadline, 2 GiB cap), enforced from libgit2 progress callbacks, plus libgit2 server connect/read timeouts (#347)
 - Resource monitoring and alerting
 - Auto-scaling and capacity management
 - Bounded/enumerable metric label values only (see the corresponding T4.1 mitigation) — this closes the cardinality-growth vector at the source rather than relying on downstream resource limits alone
