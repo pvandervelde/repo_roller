@@ -4172,7 +4172,7 @@ pub async fn create_app_client(app_id: u64, private_key: &str) -> Result<Octocra
     info!(
         app_id = app_id,
         key_length = private_key.len(),
-        key_starts_with = &private_key[..27], // "-----BEGIN RSA PRIVATE KEY"
+        key_starts_with = private_key.get(..27).unwrap_or(""), // "-----BEGIN RSA PRIVATE KEY"
         "Creating GitHub App client with provided credentials"
     );
 

@@ -3,6 +3,8 @@
 //! This module provides middleware for:
 //! - Backend JWT validation (issued by `POST /api/v1/auth/token`)
 //! - GitHub token exchange helpers (used by the exchange endpoint)
+//! - Organization membership authorization for `/orgs/{org}/*`
+//!   (`organization_auth_middleware`, see `org_membership`)
 //! - Request tracing
 //!
 //! # Authentication flow
@@ -18,12 +20,14 @@
 //! See: specs/interfaces/api-error-handling.md#authentication-error-patterns
 
 use axum::{
-    extract::{Request, State},
+    extract::{rejection::PathRejection, Path, Request, State},
     http::{HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
 };
+use std::collections::HashMap;
+
 use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -358,18 +362,112 @@ pub(crate) async fn try_get_user_identity(
     }
 }
 
+/// Generic message of the uniform membership-denial response. Deliberately
+/// free of org, login and upstream details so every denial is identical.
+const ORG_ACCESS_DENIED_MESSAGE: &str = "Access denied";
+
+/// The single 403 response returned for every organization-authorization
+/// denial, so callers cannot distinguish the reason (no oracle).
+fn org_access_denied() -> Response {
+    let body = ErrorResponse {
+        error: ErrorDetails {
+            code: "Forbidden".to_string(),
+            message: ORG_ACCESS_DENIED_MESSAGE.to_string(),
+            details: None,
+        },
+    };
+    (StatusCode::FORBIDDEN, Json(body)).into_response()
+}
+
+/// Login of the authenticated user, if the request carries an `AuthContext`
+/// with one. Loginless principals (installation tokens) yield `None`.
+fn authenticated_login(request: &Request) -> Option<String> {
+    request
+        .extensions()
+        .get::<AuthContext>()
+        .and_then(|ctx| ctx.user_login.clone())
+}
+
+/// Resolve whether `login` belongs to `org`: cache first, then GitHub with an
+/// installation token. Definitive answers are cached; errors are not.
+/// Returns `false` (deny) on every failure.
+async fn is_org_member(state: &AppState, org: &str, login: &str) -> bool {
+    if let Some(cached) = state.membership_cache.get(org, login) {
+        tracing::debug!(cached_member = cached, "org membership served from cache");
+        return cached;
+    }
+    let token = match state.get_installation_token(org).await {
+        Ok(token) => token,
+        Err(_) => {
+            tracing::warn!("org membership denied: installation token unavailable");
+            return false;
+        }
+    };
+    match crate::org_membership::check_membership(
+        state.github_api_base_url.as_deref(),
+        &token,
+        org,
+        login,
+    )
+    .await
+    {
+        Ok(is_member) => {
+            state.membership_cache.insert(org, login, is_member);
+            is_member
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "org membership denied: check failed");
+            false
+        }
+    }
+}
+
 /// Organization authorization middleware (issue #349).
 ///
 /// Verifies that the authenticated user is a member of the organization named
-/// by the `org` path parameter. Fails closed: every denial reason yields the
-/// same 403 response body. See `org_membership` for validation and caching.
+/// by the `org` path parameter, using the GitHub App installation token for
+/// that organization (`GET /orgs/{org}/members/{login}`), with results cached
+/// in `AppState::membership_cache`.
 ///
-/// STUB (TDD red phase): currently forwards every request unchanged.
+/// Fails closed: the request is forwarded to the next handler only when the
+/// membership is positively confirmed. Every denial reason (missing
+/// `AuthContext`, loginless principal, invalid org or login, token mint
+/// failure, non-member, GitHub error or redirect, timeout) yields the same
+/// `403` [`ErrorResponse`] with code `Forbidden`, revealing nothing about the
+/// org, the login or the cause. Reasons are logged at `debug`/`warn` without
+/// tokens.
+///
+/// # Loginless principals
+///
+/// Principals that have no GitHub login (e.g. installation-token callers,
+/// identified only by `principal_id`) cannot be checked for membership and are
+/// therefore always denied on `/orgs/{org}/*` routes.
 pub async fn organization_auth_middleware(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
+    params: Result<Path<HashMap<String, String>>, PathRejection>,
     request: Request,
     next: Next,
 ) -> Response {
+    let Some(login) = authenticated_login(&request) else {
+        tracing::debug!("org access denied: no authenticated login");
+        return org_access_denied();
+    };
+    let org = match params {
+        Ok(Path(mut p)) => p.remove("org"),
+        Err(_) => None,
+    };
+    let Some(org) = org else {
+        tracing::debug!("org access denied: missing org path parameter");
+        return org_access_denied();
+    };
+    if !crate::org_membership::is_valid_org_and_login(&org, &login) {
+        tracing::debug!("org access denied: invalid org or login");
+        return org_access_denied();
+    }
+    if !is_org_member(&state, &org, &login).await {
+        tracing::debug!("org access denied: not a confirmed member");
+        return org_access_denied();
+    }
     next.run(request).await
 }
 
