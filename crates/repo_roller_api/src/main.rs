@@ -28,6 +28,9 @@ mod http_metrics;
 mod logging;
 mod middleware;
 mod models;
+#[cfg(test)]
+mod org_auth_test_support;
+mod org_membership;
 mod rate_limit;
 mod routes;
 mod sanitizing_writer;
@@ -205,6 +208,9 @@ pub struct AppState {
     pub(crate) rate_limiter: std::sync::Arc<crate::rate_limit::RateLimiter>,
     /// Per-client-address limiter for the public token-exchange endpoint.
     pub(crate) auth_rate_limiter: std::sync::Arc<crate::rate_limit::RateLimiter>,
+    /// Cache of organization membership results used by
+    /// `organization_auth_middleware` (issue #349).
+    pub(crate) membership_cache: std::sync::Arc<crate::org_membership::MembershipCache>,
     /// Counter of requests rejected by the rate limiter, registered against
     /// `metrics_registry` as `rate_limit_rejections_total`.
     pub(crate) rate_limit_rejections: prometheus::IntCounterVec,
@@ -263,6 +269,9 @@ impl AppState {
                     crate::rate_limit::RateLimitConfig::auth_from_env(),
                 ),
             ),
+            membership_cache: std::sync::Arc::new(crate::org_membership::MembershipCache::new(
+                crate::org_membership::MembershipCacheConfig::default(),
+            )),
             rate_limit_rejections,
             rate_limit_tracked_keys,
             #[cfg(test)]
@@ -285,6 +294,15 @@ impl AppState {
         limiter: std::sync::Arc<crate::rate_limit::RateLimiter>,
     ) -> Self {
         self.auth_rate_limiter = limiter;
+        self
+    }
+
+    /// Replace the membership cache (e.g. one with an injected clock).
+    pub fn with_membership_cache(
+        mut self,
+        cache: std::sync::Arc<crate::org_membership::MembershipCache>,
+    ) -> Self {
+        self.membership_cache = cache;
         self
     }
 
@@ -407,6 +425,9 @@ impl Default for AppState {
                     ),
                 ),
             ),
+            membership_cache: std::sync::Arc::new(crate::org_membership::MembershipCache::new(
+                crate::org_membership::MembershipCacheConfig::default(),
+            )),
             rate_limit_rejections,
             rate_limit_tracked_keys,
             mock_installation_token: None,

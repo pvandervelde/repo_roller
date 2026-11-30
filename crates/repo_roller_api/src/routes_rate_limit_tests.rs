@@ -335,6 +335,8 @@ async fn authenticated_get_requests_are_not_rate_limited_and_do_not_consume_budg
     // (answers 404 instantly) with a mock installation token. The status the
     // handler maps that to is irrelevant; only 429-ness matters.
     let mock = wiremock::MockServer::start().await;
+    // The org gate (#349) needs the requester to be a member of `acme`.
+    crate::org_auth_test_support::mount_any_member(&mock, 204).await;
     let state = AppState::default()
         .with_rate_limit_config(RateLimitConfig::new(true, 1, 60))
         .with_mock_installation_token("mock-token")

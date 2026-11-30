@@ -358,18 +358,19 @@ pub(crate) async fn try_get_user_identity(
     }
 }
 
-/// Organization authorization middleware.
+/// Organization authorization middleware (issue #349).
 ///
-/// Verifies that the authenticated user has access to the
-/// organization specified in the request path.
+/// Verifies that the authenticated user is a member of the organization named
+/// by the `org` path parameter. Fails closed: every denial reason yields the
+/// same 403 response body. See `org_membership` for validation and caching.
 ///
-/// Returns 403 if user doesn't have access to the organization.
+/// STUB (TDD red phase): currently forwards every request unchanged.
 pub async fn organization_auth_middleware(
+    State(_state): State<AppState>,
     request: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
-    // Organization authorization is a future enhancement (Task 9.7)
-    Ok(next.run(request).await)
+) -> Response {
+    next.run(request).await
 }
 
 /// Extracts a W3C trace context from an inbound HTTP request's headers, for
@@ -613,6 +614,10 @@ mod principal_tests;
 #[cfg(test)]
 #[path = "middleware_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "middleware_org_auth_tests.rs"]
+mod org_auth_tests;
 
 #[cfg(test)]
 #[path = "middleware_proptests.rs"]
