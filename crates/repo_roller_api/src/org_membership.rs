@@ -89,6 +89,11 @@ impl MembershipCache {
         Self::with_clock(config, Arc::new(crate::rate_limit::SystemClock))
     }
 
+    /// Shared handle to a system-clock cache with default settings.
+    pub fn shared_default() -> Arc<Self> {
+        Arc::new(Self::new(MembershipCacheConfig::default()))
+    }
+
     /// Cache with an injected clock (tests advance it instead of sleeping).
     pub fn with_clock(config: MembershipCacheConfig, clock: Arc<dyn Clock>) -> Self {
         Self {

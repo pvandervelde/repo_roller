@@ -46,15 +46,21 @@ pub(crate) fn clocked_state_for(
     (state, clock, cache)
 }
 
-/// Mount `GET /orgs/{org}/members/{login}` answering `status`, only when the
+/// Mock for `GET /orgs/{org}/members/{login}` answering `status`, only when the
 /// request carries the installation token as a bearer credential.
-pub(crate) async fn mount_member(mock: &MockServer, org: &str, login: &str, status: u16) {
+fn member_mock(org: &str, login: &str) -> wiremock::MockBuilder {
     Mock::given(method("GET"))
         .and(path(format!("/orgs/{org}/members/{login}")))
         .and(wm_header(
             "authorization",
             format!("Bearer {INSTALLATION_TOKEN}").as_str(),
         ))
+}
+
+/// Mount `GET /orgs/{org}/members/{login}` answering `status`, only when the
+/// request carries the installation token as a bearer credential.
+pub(crate) async fn mount_member(mock: &MockServer, org: &str, login: &str, status: u16) {
+    member_mock(org, login)
         .respond_with(ResponseTemplate::new(status))
         .mount(mock)
         .await;
@@ -68,12 +74,7 @@ pub(crate) async fn mount_member_expect(
     status: u16,
     n: u64,
 ) {
-    Mock::given(method("GET"))
-        .and(path(format!("/orgs/{org}/members/{login}")))
-        .and(wm_header(
-            "authorization",
-            format!("Bearer {INSTALLATION_TOKEN}").as_str(),
-        ))
+    member_mock(org, login)
         .respond_with(ResponseTemplate::new(status))
         .expect(n)
         .mount(mock)

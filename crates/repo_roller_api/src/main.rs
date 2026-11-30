@@ -269,9 +269,7 @@ impl AppState {
                     crate::rate_limit::RateLimitConfig::auth_from_env(),
                 ),
             ),
-            membership_cache: std::sync::Arc::new(crate::org_membership::MembershipCache::new(
-                crate::org_membership::MembershipCacheConfig::default(),
-            )),
+            membership_cache: crate::org_membership::MembershipCache::shared_default(),
             rate_limit_rejections,
             rate_limit_tracked_keys,
             #[cfg(test)]
@@ -425,9 +423,7 @@ impl Default for AppState {
                     ),
                 ),
             ),
-            membership_cache: std::sync::Arc::new(crate::org_membership::MembershipCache::new(
-                crate::org_membership::MembershipCacheConfig::default(),
-            )),
+            membership_cache: crate::org_membership::MembershipCache::shared_default(),
             rate_limit_rejections,
             rate_limit_tracked_keys,
             mock_installation_token: None,
