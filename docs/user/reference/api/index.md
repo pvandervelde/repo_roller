@@ -27,6 +27,20 @@ Authorization: Bearer <token>
 
 The token must be a GitHub App installation token for the target organisation. The API validates the token against GitHub's API on each request.
 
+### Organisation membership
+
+Every endpoint under `/api/v1/orgs/{org}/` additionally requires the authenticated caller to be a member of `{org}`. RepoRoller checks this with GitHub (`GET /orgs/{org}/members/{login}`) using the GitHub App installation token for `{org}`.
+
+- Results are cached in memory: a positive result (member) for 5 minutes, a negative result (not a member) for 60 seconds. Errors are never cached. A user added to the organisation can therefore wait up to 60 seconds for access, and a removed user can keep access for up to 5 minutes.
+- Callers whose token carries no GitHub login (installation-token principals, identified only by a principal id) cannot be checked and are always denied on these endpoints.
+- Every denial returns the same `403` response, whatever the reason (not a member, GitHub App not installed in the organisation, loginless token, GitHub error or timeout, invalid organisation name). The response does not reveal the reason:
+
+```json
+{"error":{"code":"Forbidden","message":"Access denied"}}
+```
+
+- The GitHub App needs the **Organization** permission `Members: Read-only`. See [Register the GitHub App](../../how-to/deploy/register-github-app.md#required-permissions).
+
 ## Request format
 
 - Method: as documented per endpoint
@@ -68,6 +82,7 @@ Common error codes:
 | `TEMPLATE_NOT_FOUND` | 404 | Template repository not found or not accessible |
 | `CONFIGURATION_ERROR` | 400/500 | Problem loading or parsing configuration |
 | `GITHUB_API_ERROR` | 502 | GitHub API returned an unexpected error |
+| `Forbidden` | 403 | Access to `/orgs/{org}/*` denied: the caller is not a confirmed member of the organisation. The message is always `Access denied`. See [Organisation membership](#organisation-membership). |
 | `MissingPrincipal` | 401 | The token is validly signed but identifies no principal (neither a login nor a principal id). Obtain a new token via `POST /auth/token`. |
 | `RateLimitExceeded` | 429 | A rate limit was exceeded: per user on authenticated endpoints, or per client IP on `POST /auth/token`. See [Rate limiting](#rate-limiting). |
 
@@ -126,6 +141,7 @@ window expires, and clients already tracked keep their budgets.
 
 ## Known limitations
 
+- Organisation membership results are cached per process (5 minutes positive, 60 seconds negative), so membership changes can take that long to take effect and are not shared between replicas.
 - Every method except `GET`, `HEAD` and `OPTIONS` is limited (and counts against one shared per-principal budget); those three methods never consume budget.
 - Loginless callers (installation tokens) are limited per token, not per underlying identity.
 - The `/auth/token` limiter is shared by every frontend user: the frontend is the only caller, so the backend sees a single IP. Raise `RATE_LIMIT_AUTH_REQUESTS`.

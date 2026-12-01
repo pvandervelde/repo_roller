@@ -3,6 +3,8 @@
 //! This module provides middleware for:
 //! - Backend JWT validation (issued by `POST /api/v1/auth/token`)
 //! - GitHub token exchange helpers (used by the exchange endpoint)
+//! - Organization membership authorization for `/orgs/{org}/*`
+//!   (`organization_auth_middleware`, see `org_membership`)
 //! - Request tracing
 //!
 //! # Authentication flow
@@ -18,18 +20,21 @@
 //! See: specs/interfaces/api-error-handling.md#authentication-error-patterns
 
 use axum::{
-    extract::{Request, State},
+    extract::{rejection::PathRejection, Path, Request, State},
     http::{HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
 };
+use std::collections::HashMap;
+
 use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::Instrument;
 
 use crate::errors::{ErrorDetails, ErrorResponse};
+use crate::org_membership::ResolveSource;
 use crate::AppState;
 use repo_roller_core::AuthenticationError;
 
@@ -358,18 +363,166 @@ pub(crate) async fn try_get_user_identity(
     }
 }
 
-/// Organization authorization middleware.
+/// Generic message of the uniform membership-denial response. Deliberately
+/// free of org, login and upstream details so every denial is identical.
+const ORG_ACCESS_DENIED_MESSAGE: &str = "Access denied";
+
+/// The single 403 response returned for every organization-authorization
+/// denial, so callers cannot distinguish the reason (no oracle).
+fn org_access_denied() -> Response {
+    let body = ErrorResponse {
+        error: ErrorDetails {
+            code: "Forbidden".to_string(),
+            message: ORG_ACCESS_DENIED_MESSAGE.to_string(),
+            details: None,
+        },
+    };
+    (StatusCode::FORBIDDEN, Json(body)).into_response()
+}
+
+/// Login of the authenticated user, if the request carries an `AuthContext`
+/// with one. Loginless principals (installation tokens) yield `None`.
+fn authenticated_login(request: &Request) -> Option<String> {
+    request
+        .extensions()
+        .get::<AuthContext>()
+        .and_then(|ctx| ctx.user_login.clone())
+}
+
+/// Resolve whether `login` belongs to `org`: cache first, then GitHub with an
+/// installation token. Concurrent misses for the same key share one upstream
+/// check. Definitive answers are cached; errors are not.
+/// Returns `false` (deny) on every failure.
+async fn is_org_member(state: &AppState, org: &str, login: &str) -> bool {
+    let (outcome, source) = state
+        .membership_cache
+        .resolve_with_source(org, login, || fetch_membership(state, org, login))
+        .await;
+    // `Fetched` is recorded by `fetch_membership` (member/non_member/error).
+    match source {
+        ResolveSource::Cache => record_membership_result(state, "cache_hit"),
+        ResolveSource::Coalesced => record_membership_result(state, "coalesced"),
+        ResolveSource::Fetched => {}
+    }
+    match outcome {
+        Ok(is_member) => {
+            if source == ResolveSource::Cache {
+                tracing::debug!(
+                    org = ?org,
+                    login = ?login,
+                    cached_member = is_member,
+                    "org membership served from cache"
+                );
+            }
+            is_member
+        }
+        Err(e) => {
+            tracing::warn!(
+                org = ?org,
+                login = ?login,
+                error = %e,
+                "org membership denied: check failed"
+            );
+            false
+        }
+    }
+}
+
+fn record_membership_result(state: &AppState, result: &str) {
+    state
+        .org_membership_checks
+        .with_label_values(&[result])
+        .inc();
+}
+
+/// One upstream membership check (token mint plus GitHub call); records the
+/// `member` / `non_member` / `error` metric. Runs once per coalesced group.
+async fn fetch_membership(
+    state: &AppState,
+    org: &str,
+    login: &str,
+) -> Result<bool, crate::org_membership::MembershipCheckError> {
+    let outcome = async {
+        let token = state.get_installation_token(org).await.map_err(|_| {
+            tracing::warn!(
+                org = ?org,
+                login = ?login,
+                "org membership denied: installation token unavailable"
+            );
+            crate::org_membership::MembershipCheckError::Transport
+        })?;
+        crate::org_membership::check_membership(
+            &state.membership_http_client,
+            state.github_api_base_url.as_deref(),
+            &token,
+            org,
+            login,
+        )
+        .await
+    }
+    .await;
+    record_membership_result(
+        state,
+        match outcome {
+            Ok(true) => "member",
+            Ok(false) => "non_member",
+            Err(_) => "error",
+        },
+    );
+    outcome
+}
+
+/// Organization authorization middleware (issue #349).
 ///
-/// Verifies that the authenticated user has access to the
-/// organization specified in the request path.
+/// Verifies that the authenticated user is a member of the organization named
+/// by the `org` path parameter, using the GitHub App installation token for
+/// that organization (`GET /orgs/{org}/members/{login}`), with results cached
+/// in `AppState::membership_cache`.
 ///
-/// Returns 403 if user doesn't have access to the organization.
+/// Fails closed: the request is forwarded to the next handler only when the
+/// membership is positively confirmed. Every denial reason (missing
+/// `AuthContext`, loginless principal, invalid org or login, token mint
+/// failure, non-member, GitHub error or redirect, timeout) yields the same
+/// `403` [`ErrorResponse`] with code `Forbidden`, revealing nothing about the
+/// org, the login or the cause. Reasons are logged at `debug`/`warn` without
+/// tokens.
+///
+/// # Loginless principals
+///
+/// Principals that have no GitHub login (e.g. installation-token callers,
+/// identified only by `principal_id`) cannot be checked for membership and are
+/// therefore always denied on `/orgs/{org}/*` routes.
 pub async fn organization_auth_middleware(
+    State(state): State<AppState>,
+    params: Result<Path<HashMap<String, String>>, PathRejection>,
     request: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
-    // Organization authorization is a future enhancement (Task 9.7)
-    Ok(next.run(request).await)
+) -> Response {
+    let Some(login) = authenticated_login(&request) else {
+        tracing::debug!("org access denied: no authenticated login");
+        return org_access_denied();
+    };
+    let org = match params {
+        Ok(Path(mut p)) => p.remove("org"),
+        Err(_) => None,
+    };
+    let Some(org) = org else {
+        tracing::debug!(login = ?login, "org access denied: missing org path parameter");
+        return org_access_denied();
+    };
+    if !crate::org_membership::is_valid_org_and_login(&org, &login) {
+        tracing::debug!(org = ?org, login = ?login, "org access denied: invalid org or login");
+        return org_access_denied();
+    }
+    if !is_org_member(&state, &org, &login).await {
+        tracing::debug!(
+            org = ?org,
+            login = ?login,
+            "org access denied: not a confirmed member"
+        );
+        return org_access_denied();
+    }
+    next.run(request).await
 }
 
 /// Extracts a W3C trace context from an inbound HTTP request's headers, for
@@ -613,6 +766,10 @@ mod principal_tests;
 #[cfg(test)]
 #[path = "middleware_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "middleware_org_auth_tests.rs"]
+mod org_auth_tests;
 
 #[cfg(test)]
 #[path = "middleware_proptests.rs"]

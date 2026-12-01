@@ -35,6 +35,8 @@ Under **Organization permissions**, grant:
 |---|---|
 | Members | Read-only |
 
+`Members: Read-only` is required for authorisation: RepoRoller calls `GET /orgs/{org}/members/{login}` with the installation token to confirm that each caller belongs to the organisation before serving any `/api/v1/orgs/{org}/*` request. Without this permission (or if the App is not installed in the organisation) every such request is denied with `403 Forbidden`. If you add the permission to an existing App, each organisation must approve the updated permissions on the installation.
+
 ## Finish registration
 
 1. Set **Where can this GitHub App be installed?** to **Only on this account** unless you need multi-organisation support.

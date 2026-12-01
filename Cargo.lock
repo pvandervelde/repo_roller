@@ -3371,6 +3371,7 @@ dependencies = [
  "prometheus",
  "proptest",
  "repo_roller_core",
+ "reqwest",
  "rustls",
  "secrecy",
  "serde",

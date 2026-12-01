@@ -41,7 +41,7 @@ This design means GitHub credentials are never held beyond the initial exchange,
 
 ## What is checked
 
-- **Organisation membership**: implied by VPN access. The OAuth flow confirms a valid GitHub identity.
+- **Organisation membership**: every `/api/v1/orgs/{org}/*` request is checked against GitHub using the GitHub App installation token (`GET /orgs/{org}/members/{login}`). Only confirmed members are served; all other callers, including tokens without a GitHub login, receive a uniform `403 Forbidden` ("Access denied"). Results are cached for 5 minutes (member) or 60 seconds (non-member). See the [API reference](../reference/api/index.md#organisation-membership).
 - **Token scope**: the backend JWT is scoped to the organisation it was issued for. A token issued for `myorg` cannot be used to create repositories in `otherorg`.
 - **Repository creation permissions**: the GitHub App must be installed in the organisation with the required permissions. If the App lacks `Contents: write` or `Administration: write`, repository creation fails.
 

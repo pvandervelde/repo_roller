@@ -22,6 +22,8 @@ tokio.workspace = true
 tower = { workspace = true, features = ["util"] }
 tower-http = { workspace = true, features = ["cors", "trace", "timeout"] }
 async-trait.workspace = true
+# Org membership checks (redirects disabled, bounded timeout)
+reqwest.workspace = true
 
 # Serialization
 serde.workspace = true

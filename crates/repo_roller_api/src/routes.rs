@@ -135,7 +135,13 @@ pub fn create_router(state: AppState) -> Router {
             post(handlers::validate_repository_request),
         )
         // Organization-specific routes
-        .nest("/orgs/{org}", organization_routes())
+        .nest(
+            "/orgs/{org}",
+            organization_routes().layer(middleware::from_fn_with_state(
+                state.clone(),
+                api_middleware::organization_auth_middleware,
+            )),
+        )
         // Rate limiting is added first so it sits *inside* auth (the last
         // route_layer is outermost): it runs only for authenticated requests
         // and can key on `AuthContext`.
@@ -234,10 +240,6 @@ fn organization_routes() -> Router<AppState> {
         .route("/validate", post(handlers::validate_organization))
         // Team routes
         .route("/teams", get(handlers::list_organization_teams))
-        // Add organization-specific authorization middleware
-        .layer(middleware::from_fn(
-            api_middleware::organization_auth_middleware,
-        ))
 }
 
 /// Create a router for testing without authentication middleware.
@@ -371,3 +373,7 @@ mod hardening_tests;
 #[cfg(test)]
 #[path = "routes_route_coverage_tests.rs"]
 mod route_coverage_tests;
+
+#[cfg(test)]
+#[path = "routes_org_auth_tests.rs"]
+mod org_auth_tests;

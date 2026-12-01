@@ -123,8 +123,11 @@ fn request(entry_method: &Method, path: &str, auth: Option<&str>) -> Request<Bod
 /// Router whose GitHub-facing handlers hit an instant-404 mock server.
 async fn router_for(state: AppState) -> (Router, wiremock::MockServer) {
     let mock = wiremock::MockServer::start().await;
+    // Org routes are gated by the membership check (#349): every user is a
+    // member of every org here; all other GitHub calls answer 404.
+    crate::org_auth_test_support::mount_any_member(&mock, 204).await;
     let state = state
-        .with_mock_installation_token("mock-token")
+        .with_mock_installation_token(crate::org_auth_test_support::INSTALLATION_TOKEN)
         .with_github_api_base_url(mock.uri());
     (create_router(state), mock)
 }
