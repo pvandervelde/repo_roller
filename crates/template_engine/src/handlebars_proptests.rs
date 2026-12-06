@@ -131,3 +131,48 @@ proptest! {
         let _ = engine.render_template("{{capitalize v}}", &ctx);
     }
 }
+
+/// A template fragment and the variable the renderer needs for it, if any.
+fn fragment() -> impl Strategy<Value = (String, Option<String>)> {
+    (0..7u8, "v_[a-z]{1,3}").prop_map(|(kind, name)| match kind {
+        0 => (format!("{{{{{name}}}}}"), Some(name)),
+        1 => (format!(r"\{{{{ {name} }}}}"), None),
+        2 => (format!(r"\\{{{{{name}}}}}"), Some(name)),
+        3 => (
+            format!("{{{{{{{{raw}}}}}}}}{{{{ {name} }}}}{{{{{{{{/raw}}}}}}}}"),
+            None,
+        ),
+        4 => (format!("{{{{! {name} }}}}"), None),
+        5 => (format!("{{{{{{{name}}}}}}}"), Some(name)),
+        _ => (name, None),
+    })
+}
+
+proptest! {
+    /// The pre-scan reports exactly the variables the renderer needs.
+    #[test]
+    fn prop_extract_variables_agrees_with_renderer(
+        fragments in proptest::collection::vec(fragment(), 0..8),
+    ) {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let template = fragments.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(" ");
+        let expected: std::collections::BTreeSet<String> =
+            fragments.iter().filter_map(|f| f.1.clone()).collect();
+
+        let extracted = engine.extract_variables(&template);
+        let actual: std::collections::BTreeSet<String> = extracted.into_iter().collect();
+        prop_assert_eq!(&actual, &expected, "template: {:?}", template);
+
+        let context: serde_json::Map<String, serde_json::Value> =
+            actual.iter().map(|n| (n.clone(), json!("value"))).collect();
+        let rendered = engine.render_template(&template, &TemplateContext::new(context.into()));
+        prop_assert!(rendered.is_ok(), "template {:?}: {:?}", template, rendered);
+    }
+
+    /// The pre-scan never panics on arbitrary brace and backslash soup.
+    #[test]
+    fn prop_extract_variables_never_panics(template in r"[a-z{}\\ !/#~\n-]{0,80}") {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let _ = engine.extract_variables(&template);
+    }
+}
