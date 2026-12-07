@@ -26,6 +26,7 @@ How-to guides assume you already understand the basics and want to accomplish a 
 | [Define template variables](author-templates/define-template-variables.md) | Platform engineer |
 | [Use variables in file content](author-templates/use-variables-in-files.md) | Platform engineer |
 | [Use variables in file and directory names](author-templates/use-variables-in-filenames.md) | Platform engineer |
+| [Ship GitHub Actions workflows in a template](author-templates/ship-github-actions-workflows.md) | Platform engineer |
 | [Configure labels for a template](author-templates/configure-template-labels.md) | Platform engineer |
 
 ## Configuration

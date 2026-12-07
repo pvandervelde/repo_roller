@@ -70,6 +70,7 @@ nav:
           - Define template variables: how-to/author-templates/define-template-variables.md
           - Use variables in filenames: how-to/author-templates/use-variables-in-filenames.md
           - Use variables in files: how-to/author-templates/use-variables-in-files.md
+          - Ship GitHub Actions workflows: how-to/author-templates/ship-github-actions-workflows.md
           - Configure template labels: how-to/author-templates/configure-template-labels.md
       - Deploy:
           - how-to/deploy/index.md

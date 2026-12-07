@@ -34,7 +34,29 @@ If a required variable has no value from the user and no default, the creation r
 
 Binary files are not processed — they are copied byte-for-byte.
 
-Files excluded by `exclude_patterns` are never copied. Use `include_patterns` to limit which files undergo variable substitution (files not matching `include_patterns` are copied without processing).
+### Verbatim copy with `include_patterns`
+
+When `[templating].include_patterns` is non-empty, it acts as a whitelist of files to process. Every other file in the inventory (that is not excluded) is copied **verbatim**:
+
+- It is not rendered by Handlebars, so `{{ ... }}` sequences are left exactly as written.
+- Its content is not scanned for variable references, so it cannot cause a missing-variable error.
+- Its bytes are unchanged.
+- Its path is still templated, and a trailing `.template` suffix is still stripped.
+
+Patterns are matched against the **source** path in the template repository, before the `.template` suffix is stripped. `Cargo.toml` therefore does not match `Cargo.toml.template`; list `Cargo.toml.template` or `**/*.template` explicitly.
+
+When `include_patterns` is empty, every non-excluded text file is processed.
+
+Files excluded by `exclude_patterns` are omitted entirely; they are not copied at all. See [Ship GitHub Actions workflows in a template](../how-to/author-templates/ship-github-actions-workflows.md) for a common use of this rule.
+
+### Escaping expressions in processed files
+
+Files that are processed can still contain literal `{{ ... }}` text, for example GitHub Actions expressions:
+
+- **Backslash escape**: `\{{ expr }}` is emitted literally as `{{ expr }}`. For example, `$\{{ github.ref }}` becomes `${{ github.ref }}`. The backslash is dropped from the output. Writing two backslashes (`\\{{x}}`) does not escape; the expression `x` is still evaluated.
+- **Raw block**: everything between `{{{{raw}}}}` and `{{{{/raw}}}}` is emitted literally.
+
+Escaped expressions and raw blocks are not treated as variable references, so they do not require a variable to be defined.
 
 ## File and directory name substitution
 
@@ -56,5 +78,6 @@ The initial commit author is the GitHub App, not the requesting user. The reques
 
 - **Binary files**: copied unchanged, no variable substitution
 - **The `.reporoller/` directory**: always excluded
-- **Files excluded by `exclude_patterns`**: copied never — not even non-processed
+- **Files not matching a non-empty `include_patterns`**: copied verbatim, with no substitution in their content
+- **Files excluded by `exclude_patterns`**: never copied
 - **Repository settings**: controlled by TOML configuration, not by file content
