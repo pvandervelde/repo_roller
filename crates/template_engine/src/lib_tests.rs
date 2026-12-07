@@ -869,3 +869,20 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn test_deeply_nested_subexpressions_return_error_instead_of_aborting() {
+    // Regression guard: ~400 nested subexpressions used to overflow the
+    // upstream Handlebars parser's stack and abort the whole process.
+    for depth in [400usize, 5000] {
+        let nested = format!("{{{{x {}y{}}}}}", "(f ".repeat(depth), ")".repeat(depth));
+        let result = run(
+            &[("deep.txt", nested.as_bytes())],
+            &filtered_request(&[("y", "1")], &[], &[]),
+        );
+        assert!(
+            result.is_err(),
+            "depth {depth} must be rejected with an error, got {result:?}"
+        );
+    }
+}
