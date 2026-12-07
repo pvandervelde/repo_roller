@@ -810,4 +810,77 @@ cargo add {{kebab_case project.name}}
             "present value should not be replaced by default"
         );
     }
+
+    /// Block parameters are scoped names, not required variables.
+    #[test]
+    fn test_extract_variables_excludes_block_params() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let vars =
+            engine.extract_variables("{{#each items as |item|}}{{item}} {{item.x}}{{/each}}");
+        assert_eq!(vars, vec!["items"]);
+    }
+
+    /// Block params are scoped to the block body: the same name outside is a variable.
+    #[test]
+    fn test_extract_variables_block_param_scope_ends_with_block() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let vars = engine.extract_variables("{{#each items as |item|}}{{item}}{{/each}}{{item}}");
+        assert_eq!(vars, vec!["item", "items"]);
+    }
+
+    /// Both names of a pair block param are bound.
+    #[test]
+    fn test_extract_variables_excludes_pair_block_params() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let vars = engine.extract_variables("{{#each m as |v k|}}{{v}}{{k}}{{/each}}");
+        assert_eq!(vars, vec!["m"]);
+    }
+
+    /// Built-in helper names are never reported as variables, while real variables are.
+    #[test]
+    fn test_extract_variables_excludes_helper_names() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let vars =
+            engine.extract_variables("{{#if a}}{{lookup b c}}{{else}}{{snake_case d}}{{/if}}");
+        assert_eq!(vars, vec!["a", "b", "c", "d"]);
+    }
+
+    /// Size limit boundary: exactly max is scanned, max+1 yields nothing.
+    #[test]
+    fn test_extract_variables_size_limit_boundary() {
+        let template = "{{name}}";
+        let cfg = |n| TemplateRenderConfig {
+            max_template_size: n,
+            ..TemplateRenderConfig::default()
+        };
+        let at = HandlebarsTemplateEngine::with_config(cfg(template.len())).unwrap();
+        assert_eq!(at.extract_variables(template), vec!["name"]);
+        let below = HandlebarsTemplateEngine::with_config(cfg(template.len() - 1)).unwrap();
+        assert!(below.extract_variables(template).is_empty());
+        let above = HandlebarsTemplateEngine::with_config(cfg(template.len() + 100)).unwrap();
+        assert_eq!(above.extract_variables(template), vec!["name"]);
+    }
+
+    /// Deeply nested blocks must not panic or overflow the stack.
+    #[test]
+    fn test_extract_variables_deeply_nested_blocks_do_not_panic() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let depth = 2000;
+        let mut t = String::new();
+        for _ in 0..depth {
+            t.push_str("{{#if a}}");
+        }
+        t.push_str("{{leaf}}");
+        for _ in 0..depth {
+            t.push_str("{{/if}}");
+        }
+        let _ = engine.extract_variables(&t);
+        // Nested subexpressions (bounded: upstream parser recursion overflows ~400 deep).
+        let mut sub = String::from("x");
+        for _ in 0..100 {
+            sub = format!("(lookup {sub} y)");
+        }
+        let vars = engine.extract_variables(&format!("{{{{lookup {sub} z}}}}"));
+        assert_eq!(vars, vec!["x", "y", "z"]);
+    }
 }
