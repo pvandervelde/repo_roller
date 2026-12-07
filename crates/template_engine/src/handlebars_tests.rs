@@ -883,4 +883,87 @@ cargo add {{kebab_case project.name}}
         let vars = engine.extract_variables(&format!("{{{{lookup {sub} z}}}}"));
         assert_eq!(vars, vec!["x", "y", "z"]);
     }
+
+    fn nested_lookup(depth: usize) -> String {
+        let mut sub = String::from("x");
+        for _ in 0..depth {
+            sub = format!("(lookup {sub} y)");
+        }
+        format!("{{{{lookup {sub} z}}}}")
+    }
+
+    /// Over-deep subexpressions must be rejected, not abort the process.
+    #[test]
+    fn test_extract_variables_over_deep_subexpressions_returns_empty() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        for depth in [400, 5000] {
+            assert!(engine.extract_variables(&nested_lookup(depth)).is_empty());
+        }
+    }
+
+    #[test]
+    fn test_render_template_over_deep_subexpressions_is_compilation_error() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let ctx = TemplateContext::new(json!({"x": "v", "y": "k", "z": "q"}));
+        for depth in [400, 5000] {
+            let err = engine
+                .render_template(&nested_lookup(depth), &ctx)
+                .unwrap_err();
+            assert!(matches!(err, HandlebarsError::CompilationError { .. }));
+            assert!(err.to_string().contains("nesting"));
+        }
+    }
+
+    #[test]
+    fn test_render_path_over_deep_subexpressions_is_error() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let ctx = TemplateContext::new(json!({"x": "v"}));
+        assert!(engine
+            .template_file_path(&nested_lookup(400), &ctx)
+            .is_err());
+    }
+
+    #[test]
+    fn test_moderate_subexpression_depth_still_renders() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let ctx = TemplateContext::new(json!({"x": {"y": {"z": "ok"}}}));
+        let mut sub = String::from("x");
+        for _ in 0..10 {
+            sub = format!("(lookup {sub} \"nope\")");
+        }
+        // Depth 10 compiles; the lookup chain itself is irrelevant to the check.
+        assert!(!engine
+            .extract_variables(&format!("{{{{{sub}}}}}"))
+            .is_empty());
+        assert_eq!(
+            engine
+                .render_template("{{lookup (lookup x \"y\") \"z\"}}", &ctx)
+                .unwrap(),
+            "ok"
+        );
+    }
+
+    #[test]
+    fn test_parens_in_text_strings_comments_and_escapes_are_ignored() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let ctx = TemplateContext::new(json!({"name": "n"}));
+        let many = "(".repeat(500);
+        let text = format!("foo (bar (baz)) {many} {{{{name}}}}");
+        assert_eq!(
+            engine.render_template(&text, &ctx).unwrap(),
+            format!("foo (bar (baz)) {many} n")
+        );
+        assert_eq!(engine.extract_variables(&text), vec!["name"]);
+        let in_string = format!("{{{{name \"{many}\"}}}}");
+        assert!(!exceeds_subexpression_depth(&in_string));
+        assert!(!exceeds_subexpression_depth(&format!(
+            "{{{{!-- {many} --}}}}"
+        )));
+        assert!(!exceeds_subexpression_depth(&format!("{{{{! {many} }}}}")));
+        assert!(!exceeds_subexpression_depth(&format!("\\{{{{x {many}}}}}")));
+        assert!(!exceeds_subexpression_depth(&format!(
+            "{{{{{{{{raw}}}}}}}} {{{{x {many}}}}} {{{{{{{{/raw}}}}}}}}"
+        )));
+        assert!(exceeds_subexpression_depth(&format!("{{{{x {many}}}}}")));
+    }
 }

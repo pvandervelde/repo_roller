@@ -67,6 +67,101 @@ mod handlebars_proptests;
 // Variable extraction
 // ================================
 
+/// Maximum nesting depth of `(...)` subexpressions allowed inside a mustache
+/// expression.
+///
+/// The upstream Handlebars parser is recursive and aborts the whole process
+/// with a stack overflow at roughly 400 nested subexpressions. Templates deeper
+/// than this limit are rejected before they reach the parser.
+const MAX_SUBEXPRESSION_DEPTH: usize = 100;
+
+/// Returns `true` when any mustache expression in `template` nests `(`
+/// subexpressions deeper than [`MAX_SUBEXPRESSION_DEPTH`].
+///
+/// This is a cheap, linear scan. Parentheses in plain text, backslash-escaped
+/// expressions, comments, raw blocks, string literals and `[...]` segments are
+/// ignored. Unterminated constructs are scanned to the end of input, which errs
+/// on the side of rejecting rather than crashing.
+fn exceeds_subexpression_depth(template: &str) -> bool {
+    let b = template.as_bytes();
+    let n = b.len();
+    let mut i = 0;
+    while i < n {
+        if b[i] != b'{' || i + 1 >= n || b[i + 1] != b'{' {
+            i += 1;
+            continue;
+        }
+        // Escaped when preceded by an odd number of backslashes.
+        let backslashes = b[..i].iter().rev().take_while(|&&c| c == b'\\').count();
+        let mut open = 0;
+        while i + open < n && b[i + open] == b'{' {
+            open += 1;
+        }
+        if backslashes % 2 == 1 {
+            i += 2;
+            continue;
+        }
+        let rest = &template[i + open..];
+        if open >= 4 {
+            // Raw block: skip to the closing `{{{{/`.
+            i = match template[i + open..].find("{{{{/") {
+                Some(p) => i + open + p + 5,
+                None => n,
+            };
+            continue;
+        }
+        if rest.starts_with("!--") {
+            i = match rest.find("--}}") {
+                Some(p) => i + open + p + 4,
+                None => n,
+            };
+            continue;
+        }
+        if rest.starts_with('!') {
+            i = match rest.find("}}") {
+                Some(p) => i + open + p + 2,
+                None => n,
+            };
+            continue;
+        }
+        // Expression: scan to the closing `}}`, tracking parenthesis depth.
+        let mut j = i + open;
+        let mut depth = 0usize;
+        let mut quote: Option<u8> = None;
+        let mut in_bracket = false;
+        while j < n {
+            let c = b[j];
+            if let Some(q) = quote {
+                if c == b'\\' {
+                    j += 1;
+                } else if c == q {
+                    quote = None;
+                }
+            } else if in_bracket {
+                if c == b']' {
+                    in_bracket = false;
+                }
+            } else if c == b'"' || c == b'\'' {
+                quote = Some(c);
+            } else if c == b'[' {
+                in_bracket = true;
+            } else if c == b'(' {
+                depth += 1;
+                if depth > MAX_SUBEXPRESSION_DEPTH {
+                    return true;
+                }
+            } else if c == b')' {
+                depth = depth.saturating_sub(1);
+            } else if c == b'}' && j + 1 < n && b[j + 1] == b'}' {
+                break;
+            }
+            j += 1;
+        }
+        i = j + 2;
+    }
+    false
+}
+
 /// Helper names that are never reported as variables (built-in and custom helpers).
 const HELPER_NAMES: &[&str] = &[
     "each",
@@ -971,6 +1066,9 @@ impl HandlebarsTemplateEngine {
         if template.len() > self.config.max_template_size {
             return Vec::new();
         }
+        if exceeds_subexpression_depth(template) {
+            return Vec::new();
+        }
         let Ok(parsed) = Template::compile(template) else {
             return Vec::new();
         };
@@ -1028,6 +1126,16 @@ impl HandlebarsTemplateEngine {
                     "Template size {} bytes exceeds limit of {} bytes",
                     template.len(),
                     self.config.max_template_size
+                ),
+            });
+        }
+
+        // Reject over-deep subexpression nesting before the recursive upstream
+        // parser can overflow the stack.
+        if exceeds_subexpression_depth(template) {
+            return Err(HandlebarsError::CompilationError {
+                message: format!(
+                    "Template rejected: subexpression nesting exceeds the maximum depth of {MAX_SUBEXPRESSION_DEPTH}"
                 ),
             });
         }
