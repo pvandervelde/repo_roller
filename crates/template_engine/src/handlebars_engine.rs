@@ -51,7 +51,8 @@ use handlebars::{
     RenderErrorReason,
 };
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use thiserror::Error;
 
 #[cfg(test)]
@@ -61,6 +62,148 @@ mod handlebars_tests;
 #[cfg(test)]
 #[path = "handlebars_proptests.rs"]
 mod handlebars_proptests;
+
+// ================================
+// Variable extraction
+// ================================
+
+/// Helper names that are never reported as variables (built-in and custom helpers).
+const HELPER_NAMES: &[&str] = &[
+    "each",
+    "if",
+    "unless",
+    "with",
+    "lookup",
+    "log",
+    "else",
+    "snake_case",
+    "kebab_case",
+    "upper_case",
+    "lower_case",
+    "capitalize",
+    "default",
+    "timestamp",
+];
+
+/// Names bound by enclosing `as |x|` block parameters.
+type BlockScope = Rc<Vec<String>>;
+
+/// A unit of work for the iterative AST walk in [`collect_template_variables`].
+enum Pending<'a> {
+    Template(&'a handlebars::template::Template, BlockScope),
+    Element(&'a handlebars::template::TemplateElement, BlockScope),
+    Parameter(&'a handlebars::template::Parameter, BlockScope),
+}
+
+/// Collects the root variable names referenced by a parsed template.
+///
+/// The walk uses an explicit work list instead of recursion so deeply nested
+/// templates cannot overflow the stack here.
+fn collect_template_variables(
+    template: &handlebars::template::Template,
+    variables: &mut BTreeSet<String>,
+) {
+    use handlebars::template::TemplateElement as El;
+
+    let mut pending = vec![Pending::Template(template, Rc::new(Vec::new()))];
+
+    while let Some(item) = pending.pop() {
+        match item {
+            Pending::Template(template, scope) => {
+                for element in &template.elements {
+                    pending.push(Pending::Element(element, Rc::clone(&scope)));
+                }
+            }
+            Pending::Element(element, scope) => match element {
+                El::Expression(helper) | El::HtmlExpression(helper) | El::HelperBlock(helper) => {
+                    pending.push(Pending::Parameter(&helper.name, Rc::clone(&scope)));
+                    for param in helper.params.iter().chain(helper.hash.values()) {
+                        pending.push(Pending::Parameter(param, Rc::clone(&scope)));
+                    }
+                    if let Some(inverse) = &helper.inverse {
+                        pending.push(Pending::Template(inverse, Rc::clone(&scope)));
+                    }
+                    if let Some(body) = &helper.template {
+                        let body_scope = scope_with_block_params(&scope, &helper.block_param);
+                        pending.push(Pending::Template(body, body_scope));
+                    }
+                }
+                El::DecoratorExpression(decorator)
+                | El::DecoratorBlock(decorator)
+                | El::PartialExpression(decorator)
+                | El::PartialBlock(decorator) => {
+                    // The decorator/partial name is not a variable.
+                    for param in decorator.params.iter().chain(decorator.hash.values()) {
+                        pending.push(Pending::Parameter(param, Rc::clone(&scope)));
+                    }
+                    if let Some(body) = &decorator.template {
+                        pending.push(Pending::Template(body, Rc::clone(&scope)));
+                    }
+                }
+                El::RawString(_) | El::Comment(_) => {}
+                _ => {}
+            },
+            Pending::Parameter(param, scope) => match param {
+                handlebars::template::Parameter::Path(path) => {
+                    if let Some(name) = root_variable_name(path) {
+                        if !scope.iter().any(|bound| bound == name) && !HELPER_NAMES.contains(&name)
+                        {
+                            variables.insert(name.to_string());
+                        }
+                    }
+                }
+                handlebars::template::Parameter::Subexpression(sub) => {
+                    pending.push(Pending::Element(sub.as_element(), scope));
+                }
+                // Helper names and literals are not variables.
+                _ => {}
+            },
+        }
+    }
+}
+
+/// Returns the root variable of a path, or `None` for `this`, `@` locals and
+/// paths without a named segment.
+fn root_variable_name(path: &handlebars::Path) -> Option<&str> {
+    match path {
+        handlebars::Path::Relative((segments, _)) => {
+            segments.iter().find_map(|segment| match segment {
+                handlebars::PathSeg::Named(name) => Some(name.as_str()),
+                _ => None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Extends `scope` with the names declared by `as |a b|` block parameters.
+fn scope_with_block_params(
+    scope: &BlockScope,
+    block_param: &Option<handlebars::template::BlockParam>,
+) -> BlockScope {
+    use handlebars::template::{BlockParam, Parameter};
+
+    let name_of = |param: &Parameter| match param {
+        Parameter::Name(name) => Some(name.clone()),
+        Parameter::Path(handlebars::Path::Relative((_, raw))) => Some(raw.clone()),
+        _ => None,
+    };
+
+    let declared: Vec<String> = match block_param {
+        Some(BlockParam::Single(param)) => name_of(param).into_iter().collect(),
+        Some(BlockParam::Pair((first, second))) => {
+            name_of(first).into_iter().chain(name_of(second)).collect()
+        }
+        _ => Vec::new(),
+    };
+
+    if declared.is_empty() {
+        return Rc::clone(scope);
+    }
+    let mut extended = scope.as_ref().clone();
+    extended.extend(declared);
+    Rc::new(extended)
+}
 
 // ================================
 // Custom Handlebars Helpers
@@ -779,10 +922,21 @@ impl HandlebarsTemplateEngine {
 
     /// Extracts all variable references from a template string.
     ///
-    /// This method scans the template for all Handlebars variable references
-    /// (e.g., `{{variable_name}}`, `{{object.property}}`) and returns a list
-    /// of unique variable names. It's useful for validating that all required
-    /// variables are provided before attempting to render.
+    /// The template is parsed with the same Handlebars parser the renderer uses
+    /// and variables are collected from the resulting syntax tree, so the result
+    /// agrees with what rendering actually needs. In particular the following do
+    /// **not** produce variables: escaped expressions (`\{{x}}`), raw blocks
+    /// (`{{{{raw}}}}...{{{{/raw}}}}`), comments, string/number/boolean literals,
+    /// helper names, `this`, `@` locals (`@index`, `@key`, ...) and block
+    /// parameters (`{{#each xs as |x|}}` binds `x` inside the block body).
+    ///
+    /// Variables are reported in:
+    /// - plain and triple-stash expressions (`{{a}}`, `{{{a}}}`)
+    /// - helper and block-helper parameters and hash values
+    ///   (`{{#if a}}`, `{{snake_case a}}`, `{{default a b=c}}`)
+    /// - sub-expressions (`{{upper_case (lower_case a)}}`)
+    /// - block bodies and `{{else}}` branches
+    /// - partial parameters and hash values
     ///
     /// # Arguments
     ///
@@ -790,84 +944,40 @@ impl HandlebarsTemplateEngine {
     ///
     /// # Returns
     ///
-    /// A `Vec<String>` containing all unique variable names found in the template.
-    /// For nested properties like `{{author.name}}`, only the root variable (`author`)
-    /// is returned.
+    /// A sorted, de-duplicated `Vec<String>` of variable names. For nested
+    /// properties like `{{author.name}}`, only the root variable (`author`) is
+    /// returned.
+    ///
+    /// A template that does not parse, or that exceeds the configured maximum
+    /// template size, yields an empty list: the renderer then reports the
+    /// syntax or size error, which is more useful than a spurious "missing
+    /// variable".
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
+    /// ```rust
     /// use template_engine::HandlebarsTemplateEngine;
     ///
-    /// let engine = HandlebarsTemplateEngine::new()?;
+    /// let engine = HandlebarsTemplateEngine::new().unwrap();
     /// let template = "Hello {{name}}, your email is {{author.email}} and license is {{license}}";
-    /// let variables = engine.extract_variables(template);
-    /// assert_eq!(variables, vec!["name", "author", "license"]);
-    /// # Ok::<(), template_engine::HandlebarsError>(())
+    /// assert_eq!(engine.extract_variables(template), vec!["author", "license", "name"]);
+    ///
+    /// // Escaped expressions are literal text, not variables.
+    /// assert!(engine.extract_variables(r"${\{ github.ref }}").is_empty());
     /// ```
     pub fn extract_variables(&self, template: &str) -> Vec<String> {
-        use std::collections::HashSet;
+        use handlebars::template::Template;
 
-        let mut variables = HashSet::new();
-
-        // Match all Handlebars expressions {{ ... }}
-        let expression_re = regex::Regex::new(r"\{\{(.*?)\}\}").expect("Invalid regex");
-
-        // Match the first identifier in a path (before any dots or brackets)
-        // Handles both regular variables and variables in block helpers
-        // Examples:
-        //   "{{name}}" -> captures "name"
-        //   "{{author.name}}" -> captures "author"
-        //   "{{#if debug_mode}}" -> captures "debug_mode" (after helper keyword)
-        //   "{{#each items}}" -> captures "items" (after helper keyword)
-        let root_var_re =
-            regex::Regex::new(r"(?:^[#/]?\s*(?:if|unless|each|with)\s+)?([a-zA-Z_][a-zA-Z0-9_]*)")
-                .expect("Invalid regex");
-
-        for expr_cap in expression_re.captures_iter(template) {
-            if let Some(expr) = expr_cap.get(1) {
-                let expr_str = expr.as_str().trim();
-
-                // Skip comments
-                if expr_str.starts_with('!') {
-                    continue;
-                }
-
-                // Extract all root variables from the expression
-                for cap in root_var_re.captures_iter(expr_str) {
-                    if let Some(root_match) = cap.get(1) {
-                        let root_var = root_match.as_str();
-
-                        // Skip Handlebars keywords, built-in helpers, and our custom helpers
-                        if ![
-                            "this",
-                            "each",
-                            "if",
-                            "unless",
-                            "with",
-                            "lookup",
-                            "log",
-                            "else",
-                            "snake_case",
-                            "kebab_case",
-                            "upper_case",
-                            "lower_case",
-                            "capitalize",
-                            "default",
-                            "timestamp",
-                        ]
-                        .contains(&root_var)
-                        {
-                            variables.insert(root_var.to_string());
-                        }
-                    }
-                }
-            }
+        if template.len() > self.config.max_template_size {
+            return Vec::new();
         }
+        let Ok(parsed) = Template::compile(template) else {
+            return Vec::new();
+        };
 
-        let mut result: Vec<String> = variables.into_iter().collect();
-        result.sort();
-        result
+        let mut variables = std::collections::BTreeSet::new();
+        collect_template_variables(&parsed, &mut variables);
+        variables.into_iter().collect()
     }
 
     /// Renders a template string with the provided context.
