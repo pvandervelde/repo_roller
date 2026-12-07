@@ -47,13 +47,15 @@ Patterns are matched against the **source** path in the template repository, bef
 
 When `include_patterns` is empty, every non-excluded text file is processed.
 
+> **Behaviour change.** Earlier versions silently dropped files that did not match a non-empty `include_patterns`, so it worked as an allowlist of what got published. Those files are now copied. If your template relied on that to keep files out of new repositories, move them into `exclude_patterns`; otherwise they will be published.
+
 Files excluded by `exclude_patterns` are omitted entirely; they are not copied at all. See [Ship GitHub Actions workflows in a template](../how-to/author-templates/ship-github-actions-workflows.md) for a common use of this rule.
 
 ### Escaping expressions in processed files
 
 Files that are processed can still contain literal `{{ ... }}` text, for example GitHub Actions expressions:
 
-- **Backslash escape**: `\{{ expr }}` is emitted literally as `{{ expr }}`. For example, `$\{{ github.ref }}` becomes `${{ github.ref }}`. The backslash is dropped from the output. Writing two backslashes (`\\{{x}}`) does not escape; the expression `x` is still evaluated.
+- **Backslash escape**: `\{{ expr }}` is emitted literally as `{{ expr }}`. For example, `$\{{ github.ref }}` becomes `${{ github.ref }}`. The backslash is dropped from the output. Writing two backslashes (`\\{{x}}`) does not escape; the expression `x` is still evaluated and the output is a literal backslash followed by the value.
 - **Raw block**: everything between `{{{{raw}}}}` and `{{{{/raw}}}}` is emitted literally.
 
 Escaped expressions and raw blocks are not treated as variable references, so they do not require a variable to be defined.
