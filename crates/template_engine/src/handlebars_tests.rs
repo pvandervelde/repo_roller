@@ -810,4 +810,185 @@ cargo add {{kebab_case project.name}}
             "present value should not be replaced by default"
         );
     }
+
+    /// Block parameters are scoped names, not required variables.
+    #[test]
+    fn test_extract_variables_excludes_block_params() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let vars =
+            engine.extract_variables("{{#each items as |item|}}{{item}} {{item.x}}{{/each}}");
+        assert_eq!(vars, vec!["items"]);
+    }
+
+    /// Block params are scoped to the block body: the same name outside is a variable.
+    #[test]
+    fn test_extract_variables_block_param_scope_ends_with_block() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let vars = engine.extract_variables("{{#each items as |item|}}{{item}}{{/each}}{{item}}");
+        assert_eq!(vars, vec!["item", "items"]);
+    }
+
+    /// Both names of a pair block param are bound.
+    #[test]
+    fn test_extract_variables_excludes_pair_block_params() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let vars = engine.extract_variables("{{#each m as |v k|}}{{v}}{{k}}{{/each}}");
+        assert_eq!(vars, vec!["m"]);
+    }
+
+    /// Built-in helper names are never reported as variables, while real variables are.
+    #[test]
+    fn test_extract_variables_excludes_helper_names() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let vars =
+            engine.extract_variables("{{#if a}}{{lookup b c}}{{else}}{{snake_case d}}{{/if}}");
+        assert_eq!(vars, vec!["a", "b", "c", "d"]);
+    }
+
+    /// Size limit boundary: exactly max is scanned, max+1 yields nothing.
+    #[test]
+    fn test_extract_variables_size_limit_boundary() {
+        let template = "{{name}}";
+        let cfg = |n| TemplateRenderConfig {
+            max_template_size: n,
+            ..TemplateRenderConfig::default()
+        };
+        let at = HandlebarsTemplateEngine::with_config(cfg(template.len())).unwrap();
+        assert_eq!(at.extract_variables(template), vec!["name"]);
+        let below = HandlebarsTemplateEngine::with_config(cfg(template.len() - 1)).unwrap();
+        assert!(below.extract_variables(template).is_empty());
+        let above = HandlebarsTemplateEngine::with_config(cfg(template.len() + 100)).unwrap();
+        assert_eq!(above.extract_variables(template), vec!["name"]);
+    }
+
+    /// Deeply nested blocks must not panic or overflow the stack.
+    #[test]
+    fn test_extract_variables_deeply_nested_blocks_do_not_panic() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let depth = 2000;
+        let mut t = String::new();
+        for _ in 0..depth {
+            t.push_str("{{#if a}}");
+        }
+        t.push_str("{{leaf}}");
+        for _ in 0..depth {
+            t.push_str("{{/if}}");
+        }
+        let _ = engine.extract_variables(&t);
+        // Nested subexpressions (bounded: upstream parser recursion overflows ~400 deep).
+        let mut sub = String::from("x");
+        for _ in 0..100 {
+            sub = format!("(lookup {sub} y)");
+        }
+        let vars = engine.extract_variables(&format!("{{{{lookup {sub} z}}}}"));
+        assert_eq!(vars, vec!["x", "y", "z"]);
+    }
+
+    fn nested_lookup(depth: usize) -> String {
+        let mut sub = String::from("x");
+        for _ in 0..depth {
+            sub = format!("(lookup {sub} y)");
+        }
+        format!("{{{{lookup {sub} z}}}}")
+    }
+
+    /// Over-deep subexpressions must be rejected, not abort the process.
+    #[test]
+    fn test_extract_variables_over_deep_subexpressions_returns_empty() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        for depth in [400, 5000] {
+            assert!(engine.extract_variables(&nested_lookup(depth)).is_empty());
+        }
+    }
+
+    #[test]
+    fn test_render_template_over_deep_subexpressions_is_compilation_error() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let ctx = TemplateContext::new(json!({"x": "v", "y": "k", "z": "q"}));
+        for depth in [400, 5000] {
+            let err = engine
+                .render_template(&nested_lookup(depth), &ctx)
+                .unwrap_err();
+            assert!(matches!(err, HandlebarsError::CompilationError { .. }));
+            assert!(err.to_string().contains("nesting"));
+        }
+    }
+
+    #[test]
+    fn test_render_path_over_deep_subexpressions_is_error() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let ctx = TemplateContext::new(json!({"x": "v"}));
+        assert!(engine
+            .template_file_path(&nested_lookup(400), &ctx)
+            .is_err());
+    }
+
+    #[test]
+    fn test_moderate_subexpression_depth_still_renders() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let ctx = TemplateContext::new(json!({"x": {"y": {"z": "ok"}}}));
+        let mut sub = String::from("x");
+        for _ in 0..10 {
+            sub = format!("(lookup {sub} \"nope\")");
+        }
+        // Depth 10 compiles; the lookup chain itself is irrelevant to the check.
+        assert!(!engine
+            .extract_variables(&format!("{{{{{sub}}}}}"))
+            .is_empty());
+        assert_eq!(
+            engine
+                .render_template("{{lookup (lookup x \"y\") \"z\"}}", &ctx)
+                .unwrap(),
+            "ok"
+        );
+    }
+
+    #[test]
+    fn test_parens_in_text_strings_comments_and_escapes_are_ignored() {
+        let engine = HandlebarsTemplateEngine::new().unwrap();
+        let ctx = TemplateContext::new(json!({"name": "n"}));
+        let many = "(".repeat(500);
+        let text = format!("foo (bar (baz)) {many} {{{{name}}}}");
+        assert_eq!(
+            engine.render_template(&text, &ctx).unwrap(),
+            format!("foo (bar (baz)) {many} n")
+        );
+        assert_eq!(engine.extract_variables(&text), vec!["name"]);
+        let in_string = format!("{{{{name \"{many}\"}}}}");
+        assert!(!exceeds_subexpression_depth(&in_string));
+        assert!(!exceeds_subexpression_depth(&format!(
+            "{{{{!-- {many} --}}}}"
+        )));
+        assert!(!exceeds_subexpression_depth(&format!("{{{{! {many} }}}}")));
+        assert!(!exceeds_subexpression_depth(&format!("\\{{{{x {many}}}}}")));
+        assert!(!exceeds_subexpression_depth(&format!(
+            "{{{{{{{{raw}}}}}}}} {{{{x {many}}}}} {{{{{{{{/raw}}}}}}}}"
+        )));
+        assert!(exceeds_subexpression_depth(&format!("{{{{x {many}}}}}")));
+    }
+}
+
+/// Guards `HELPER_NAMES` (used by the variable pre-scan) against drifting from
+/// the helpers the engine registers.
+#[cfg(test)]
+mod helper_names_sync_tests {
+    use crate::handlebars_engine::HELPER_NAMES;
+
+    #[test]
+    fn test_every_registered_helper_is_listed_in_helper_names() {
+        let source = include_str!("handlebars_engine.rs");
+        let registered: Vec<&str> = source
+            .split(".register_helper(\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+
+        assert!(!registered.is_empty(), "no register_helper calls found");
+        for name in registered {
+            assert!(
+                HELPER_NAMES.contains(&name),
+                "helper `{name}` is registered but missing from HELPER_NAMES"
+            );
+        }
+    }
 }

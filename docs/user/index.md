@@ -42,6 +42,7 @@ RepoRoller is an internal GitHub App that lets your organisation create new GitH
 | Add variables | [Define template variables](how-to/author-templates/define-template-variables.md) |
 | Use variables in files | [Use variables in file content](how-to/author-templates/use-variables-in-files.md) |
 | Use variables in filenames | [Use variables in file and directory names](how-to/author-templates/use-variables-in-filenames.md) |
+| Ship GitHub Actions workflows | [Ship GitHub Actions workflows in a template](how-to/author-templates/ship-github-actions-workflows.md) |
 | Register a template | [Register a template with the metadata repository](how-to/configure/register-template.md) |
 | Validate a template | [Validate the metadata repository configuration](how-to/configure/validate-configuration.md) |
 

@@ -255,11 +255,11 @@ Naming rules to enforce on repositories created from this template. Additive wit
 
 ## `[templating]` — file processing rules
 
-Controls which files in the template repository are processed for variable substitution.
+Controls which files in the template repository are processed for variable substitution, and which are copied as-is or omitted.
 
 | Field | TOML type | Default | Description |
 |---|---|---|---|
-| `include_patterns` | array of string | `[]` (all files) | Glob patterns for files to include in variable substitution. When empty, all files are processed. When set, only matching files are processed. |
+| `include_patterns` | array of string | `[]` (all files) | Glob patterns, matched against the source path (before `.template` is stripped), selecting files to process for variable substitution. When empty, every non-excluded file is processed. When non-empty, matching files are processed and all other non-excluded files are copied verbatim (see below). |
 | `exclude_patterns` | array of string | `[]` | Glob patterns for files/directories to skip entirely. `.reporoller/` is always excluded regardless of this setting. |
 
 ```toml
@@ -267,5 +267,13 @@ Controls which files in the template repository are processed for variable subst
 include_patterns = ["**/*.toml", "**/*.rs", "**/*.md", "**/*.yml", "**/*.json"]
 exclude_patterns = ["README.md", ".github/workflows/test-template.yml"]
 ```
+
+**Verbatim copy.** When `include_patterns` is non-empty, files that do not match it (and are not excluded) are copied verbatim: not rendered by Handlebars, content not scanned for variables, bytes unchanged. Their path is still templated and a trailing `.template` suffix is still stripped. Files matched by `exclude_patterns` are omitted entirely.
+
+**Behaviour change.** Earlier versions silently dropped files that did not match a non-empty `include_patterns`, so it worked as an allowlist of what got published. Those files are now copied. If your template relied on that to keep files out of new repositories, move them into `exclude_patterns`; otherwise they will be published.
+
+**Patterns match the source path.** `Cargo.toml` does not match `Cargo.toml.template`. List `Cargo.toml.template` or `**/*.template` explicitly.
+
+**Literal `{{ }}` in processed files.** Use `\{{ expr }}` (the backslash is dropped from the output; `$\{{ github.ref }}` becomes `${{ github.ref }}`) or a `{{{{raw}}}} ... {{{{/raw}}}}` block. Neither is treated as a variable reference. `\\{{x}}` does not escape; `x` is still evaluated and the output is a literal backslash followed by the value. See [Ship GitHub Actions workflows in a template](../../how-to/author-templates/ship-github-actions-workflows.md).
 
 > **Note:** Both fields accept standard glob patterns (e.g. `**/*.rs` for all Rust files, `src/**` for everything under `src/`). They are not simple file-extension lists.

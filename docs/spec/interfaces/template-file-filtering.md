@@ -16,6 +16,15 @@ This interface defines how template authors control which files from template re
 - **Template-level control** - No default exclusions except `.reporoller/` directory
 - **Explicit over implicit** - Clear, predictable filtering behavior
 - **Simple glob patterns** - Standard glob syntax for includes and excludes
+- **`include_patterns` selects what is rendered, not what is published** - Files that match
+  neither list are copied verbatim (issue #391); only `exclude_patterns` omits a file
+
+> **Behaviour change (#391)**: `include_patterns` used to act as an allowlist of published
+> files. When non-empty, files that match neither `include_patterns` nor `exclude_patterns`
+> are now copied byte-for-byte (not rendered by Handlebars, not scanned for variables).
+> Their paths are still templated and a trailing `.template` suffix is still stripped.
+> Templates that relied on the allowlist behaviour must move those files into
+> `exclude_patterns`. See ADR-015.
 
 ---
 
@@ -105,14 +114,17 @@ TemplateProcessor (template_engine)
 /// ```
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TemplatingConfig {
-    /// Glob patterns for files that should be processed.
+    /// Glob patterns for files that should be rendered as Handlebars templates.
     ///
-    /// If empty, all files are included by default (unless excluded).
+    /// If empty, every non-excluded file is rendered. If non-empty, files that
+    /// match neither this list nor `exclude_patterns` are copied verbatim
+    /// (byte-for-byte, no rendering, no variable scan).
     pub include_patterns: Vec<String>,
 
-    /// Glob patterns for files that should be skipped.
+    /// Glob patterns for files that are omitted from the created repository.
     ///
-    /// Exclude patterns take precedence over include patterns.
+    /// Exclude patterns take precedence over include patterns, and are the only
+    /// way to omit a file.
     pub exclude_patterns: Vec<String>,
 }
 ```
@@ -174,9 +186,10 @@ pub struct TemplateConfig {
 
     /// File filtering configuration for template processing (optional).
     ///
-    /// Controls which files from the template repository are processed and
-    /// included in the created repository. If not specified, all files are
-    /// processed (except the `.reporoller/` directory which is always excluded).
+    /// Controls which files from the template repository are rendered, copied
+    /// verbatim, or omitted from the created repository. If not specified, all
+    /// files are rendered (except the `.reporoller/` directory which is always
+    /// excluded).
     ///
     /// ## TOML Format
     ///
@@ -229,6 +242,8 @@ tags = ["rust", "service", "backend"]
 
 # File filtering configuration
 [templating]
+# Files matching these patterns are rendered as Handlebars templates.
+# Files matching neither list are copied verbatim.
 include_patterns = [
     "**/*.rs",           # All Rust source files
     "**/*.toml",         # All TOML configuration files
@@ -250,7 +265,7 @@ exclude_patterns = [
 
 ```toml
 [templating]
-# Source code only
+# Render source code and Cargo.toml; everything else is copied verbatim
 include_patterns = ["src/**/*.rs", "Cargo.toml"]
 
 # Exclude build artifacts
@@ -300,15 +315,29 @@ File filtering uses standard glob syntax with the following features:
    ```toml
    include_patterns = ["**/*.rs"]
    exclude_patterns = ["target/**"]
-   # Result: All .rs files EXCEPT those in target/
+   # Result: .rs files (outside target/) are rendered, other files are copied
+   # verbatim, nothing under target/ is published
    ```
 
-3. **Empty include_patterns means "include all"**
+3. **Empty include_patterns means "render all"**
 
    ```toml
-   include_patterns = []           # Include everything
+   include_patterns = []           # Render everything
    exclude_patterns = ["target/**"] # Except target/
    ```
+
+4. **Non-empty include_patterns copies non-matching files verbatim**
+
+   ```toml
+   include_patterns = ["Cargo.toml"]
+   exclude_patterns = []
+   # Result: Cargo.toml is rendered; .github/workflows/ci.yml (with `${{ ... }}`)
+   # is copied byte-for-byte. To keep a file OUT of the new repository, list it in
+   # exclude_patterns.
+   ```
+
+5. **Patterns match the source path.** `Cargo.toml` does not match
+   `Cargo.toml.template`; list `Cargo.toml.template` or `**/*.template` explicitly.
 
 ### Path Separators
 
@@ -323,25 +352,33 @@ File filtering uses standard glob syntax with the following features:
 ### Filtering Algorithm
 
 ```rust
-fn should_process_file(
+enum FileDisposition {
+    Excluded, // omitted from the created repository
+    Render,   // rendered as a Handlebars template
+    Verbatim, // copied byte-for-byte
+}
+
+fn classify_file(
     file_path: &str,
     config: &Option<TemplatingConfig>,
-) -> bool {
+) -> FileDisposition {
     match config {
-        None => true,  // No config = process all files
+        None => FileDisposition::Render, // No config = render all files
         Some(cfg) => {
             // Check exclude patterns first (highest precedence)
             if matches_any_pattern(file_path, &cfg.exclude_patterns) {
-                return false;
+                return FileDisposition::Excluded;
             }
 
-            // If include patterns specified, file must match at least one
-            if !cfg.include_patterns.is_empty() {
-                return matches_any_pattern(file_path, &cfg.include_patterns);
+            // No include patterns = render everything that isn't excluded
+            if cfg.include_patterns.is_empty()
+                || matches_any_pattern(file_path, &cfg.include_patterns)
+            {
+                return FileDisposition::Render;
             }
 
-            // No include patterns = include all (that aren't excluded)
-            true
+            // Non-empty include patterns: non-matching files are copied verbatim
+            FileDisposition::Verbatim
         }
     }
 }
@@ -456,20 +493,18 @@ impl TemplateProcessor {
         // ... existing code ...
 
         for (file_path, content) in files {
-            // Apply filtering based on config
-            if let Some(ref config) = request.templating_config {
-                // Check exclude patterns
-                if self.should_exclude_file(file_path, &config.exclude_patterns) {
+            // Classify the file once; the variable pre-scan and the render
+            // pass share this helper so they cannot drift apart.
+            match self.classify_file(file_path, request.templating_config.as_ref()) {
+                FileDisposition::Excluded => {
                     debug!("Excluding file (exclude pattern): {}", file_path);
                     continue;
                 }
-
-                // Check include patterns if specified
-                if !config.include_patterns.is_empty()
-                    && !self.should_include_file(file_path, &config.include_patterns)
-                {
-                    debug!("Excluding file (not in include): {}", file_path);
-                    continue;
+                FileDisposition::Verbatim => {
+                    // Path is still templated and validated; content is copied as-is.
+                }
+                FileDisposition::Render => {
+                    // Content is scanned for variables and rendered.
                 }
             }
 
@@ -659,7 +694,7 @@ author = "Platform Team"
 tags = ["rust", "microservice", "backend"]
 
 [templating]
-# Include only production code and configuration
+# Render production code and configuration; other files are copied verbatim
 include_patterns = [
     "src/**/*.rs",
     "Cargo.toml",
@@ -694,8 +729,8 @@ author = "Docs Team"
 tags = ["documentation", "markdown"]
 
 [templating]
-# Include everything except build outputs
-include_patterns = []  # Empty = include all
+# Render everything except build outputs
+include_patterns = []  # Empty = render all
 
 exclude_patterns = [
     "node_modules/**",

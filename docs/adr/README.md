@@ -37,6 +37,7 @@ Write an ADR for decisions that:
 - [ADR-011: In-Process API Rate Limiting](ADR-011-in-process-api-rate-limiting.md) - Per-process fixed-window limiters, connection-IP-only client keying, signed `pid` principal keying, key cap and fail-closed token limiter
 - [ADR-012: Record the Requesting User in the Initial Commit](ADR-012-record-requester-in-initial-commit.md) - `Requested-by` trailer on RepoRoller-signed commits, validated login-only identity, noreply e-mail
 - [ADR-014: Organization Membership Authorization](ADR-014-org-membership-authorization.md) - Installation-token membership check on `/orgs/{org}/*`, 5m/60s cache TTLs, deny-by-default for loginless principals, accepted staleness
+- [ADR-015: Copy Files Outside include_patterns Verbatim](ADR-015-include-patterns-verbatim-copy.md) - `include_patterns` selects what is rendered; non-matching files are copied byte-for-byte; `exclude_patterns` is the only way to omit a file
 
 ## Related Documentation
 

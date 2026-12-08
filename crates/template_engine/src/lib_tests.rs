@@ -598,3 +598,291 @@ fn test_integration_test_variable_substitution_scenario() {
     assert!(cargo_content.contains("name = \"test-project\""));
     assert!(cargo_content.contains("version = \"0.1.0\""));
 }
+
+// ================================
+// Verbatim copy of files outside include_patterns (#391)
+// ================================
+
+fn filtered_request(
+    variables: &[(&str, &str)],
+    include: &[&str],
+    exclude: &[&str],
+) -> TemplateProcessingRequest {
+    TemplateProcessingRequest {
+        variables: variables
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        built_in_variables: HashMap::new(),
+        variable_configs: HashMap::new(),
+        templating_config: Some(TemplatingConfig {
+            include_patterns: include.iter().map(|s| s.to_string()).collect(),
+            exclude_patterns: exclude.iter().map(|s| s.to_string()).collect(),
+        }),
+    }
+}
+
+fn run(
+    files: &[(&str, &[u8])],
+    request: &TemplateProcessingRequest,
+) -> Result<HashMap<String, Vec<u8>>, Error> {
+    let processor = TemplateProcessor::new().expect("Failed to create processor");
+    let files: Vec<(String, Vec<u8>)> = files
+        .iter()
+        .map(|(p, c)| (p.to_string(), c.to_vec()))
+        .collect();
+    let result = processor.process_template(&files, request, Path::new("."))?;
+    let count = result.files.len();
+    let by_path: HashMap<String, Vec<u8>> = result.files.into_iter().collect();
+    assert_eq!(by_path.len(), count, "duplicate output paths");
+    Ok(by_path)
+}
+
+fn missing(result: Result<HashMap<String, Vec<u8>>, Error>) -> Vec<String> {
+    match result {
+        Err(Error::MissingVariables { variables, .. }) => variables,
+        other => panic!("Expected MissingVariables, got: {other:?}"),
+    }
+}
+
+#[test]
+fn test_non_included_workflow_is_copied_verbatim_with_suffix_stripped() {
+    let workflow: &[u8] = b"runs-on: ${{ matrix.os }}\n";
+    let out = run(
+        &[(".github/workflows/ci.yml.template", workflow)],
+        &filtered_request(&[], &["Cargo.toml"], &[]),
+    )
+    .expect("non-included files must not cause errors");
+
+    assert_eq!(
+        out,
+        HashMap::from([(".github/workflows/ci.yml".to_string(), workflow.to_vec())])
+    );
+}
+
+#[test]
+fn test_non_included_variable_is_left_unrendered_and_not_required() {
+    let out = run(
+        &[("README.md", b"# {{ crate_name }}")],
+        &filtered_request(&[], &["Cargo.toml"], &[]),
+    )
+    .expect("variables in non-included files must not be required");
+
+    assert_eq!(out["README.md"], b"# {{ crate_name }}");
+}
+
+#[test]
+fn test_non_included_file_is_unrendered_even_when_variable_is_provided() {
+    let out = run(
+        &[
+            ("Cargo.toml", b"name = \"{{ crate_name }}\""),
+            ("README.md", b"# {{ crate_name }}"),
+        ],
+        &filtered_request(&[("crate_name", "demo")], &["Cargo.toml"], &[]),
+    )
+    .unwrap();
+
+    assert_eq!(
+        out,
+        HashMap::from([
+            ("Cargo.toml".to_string(), b"name = \"demo\"".to_vec()),
+            ("README.md".to_string(), b"# {{ crate_name }}".to_vec()),
+        ])
+    );
+}
+
+#[test]
+fn test_non_included_invalid_handlebars_does_not_fail_processing() {
+    let content: &[u8] = b"{{#if}} {{ unclosed\r\n{{{{raw}}}}";
+    let out = run(
+        &[("docs/broken.txt", content)],
+        &filtered_request(&[], &["Cargo.toml"], &[]),
+    )
+    .expect("non-included files must never be parsed");
+
+    assert_eq!(out["docs/broken.txt"], content);
+}
+
+#[test]
+fn test_non_included_file_above_render_size_limit_is_copied() {
+    let content = vec![b'a'; 1_048_577];
+    let out = run(
+        &[("big.txt", &content)],
+        &filtered_request(&[], &["Cargo.toml"], &[]),
+    )
+    .expect("render limits must not apply to verbatim files");
+
+    assert_eq!(out["big.txt"], content);
+}
+
+#[test]
+fn test_non_included_binary_file_is_copied_byte_for_byte() {
+    let binary: &[u8] = &[0x89, b'P', 0x00, 0xFF, 0xFE, b'{', b'{', b'x', b'}', b'}'];
+    let out = run(
+        &[("assets/logo.png", binary)],
+        &filtered_request(&[], &["Cargo.toml"], &[]),
+    )
+    .unwrap();
+
+    assert_eq!(out["assets/logo.png"], binary);
+}
+
+#[test]
+fn test_excluded_file_matching_include_is_absent() {
+    let out = run(
+        &[("secret.toml", b"a"), ("Cargo.toml", b"b")],
+        &filtered_request(&[], &["*.toml"], &["secret.toml"]),
+    )
+    .unwrap();
+
+    assert_eq!(out.keys().collect::<Vec<_>>(), vec!["Cargo.toml"]);
+}
+
+#[test]
+fn test_excluded_file_not_matching_include_is_absent_and_not_scanned() {
+    let out = run(
+        &[
+            ("target/{{ nope }}.txt", b"{{ also_nope }}"),
+            ("notes.txt", b"n"),
+        ],
+        &filtered_request(&[], &["Cargo.toml"], &["target/**"]),
+    )
+    .unwrap();
+
+    assert_eq!(out.keys().collect::<Vec<_>>(), vec!["notes.txt"]);
+}
+
+#[test]
+fn test_empty_include_patterns_processes_every_non_excluded_file() {
+    let out = run(
+        &[
+            ("a.txt", b"{{ v }}"),
+            (".github/workflows/ci.yml.template", b"name: {{ v }}"),
+            ("skip.txt", b"{{ v }}"),
+        ],
+        &filtered_request(&[("v", "ok")], &[], &["skip.txt"]),
+    )
+    .unwrap();
+
+    assert_eq!(
+        out,
+        HashMap::from([
+            ("a.txt".to_string(), b"ok".to_vec()),
+            (".github/workflows/ci.yml".to_string(), b"name: ok".to_vec()),
+        ])
+    );
+}
+
+#[test]
+fn test_non_included_file_path_is_templated_and_suffix_stripped() {
+    let out = run(
+        &[("{{ project }}/ci.yml.template", b"{{ matrix }}")],
+        &filtered_request(&[("project", "demo")], &["Cargo.toml"], &[]),
+    )
+    .unwrap();
+
+    assert_eq!(
+        out,
+        HashMap::from([("demo/ci.yml".to_string(), b"{{ matrix }}".to_vec())])
+    );
+}
+
+#[test]
+fn test_non_included_path_variables_are_prescanned_but_content_is_not() {
+    let result = run(
+        &[
+            ("{{ dir_one }}/x.txt", b"{{ content_var }}"),
+            ("{{ dir_two }}/y.txt", b"y"),
+        ],
+        &filtered_request(&[], &["Cargo.toml"], &[]),
+    );
+
+    assert_eq!(missing(result), vec!["dir_one", "dir_two"]);
+}
+
+#[test]
+fn test_missing_variables_only_come_from_included_content() {
+    let result = run(
+        &[
+            ("Cargo.toml", b"{{ wanted }}"),
+            ("other.txt", b"{{ unwanted }}"),
+        ],
+        &filtered_request(&[], &["Cargo.toml"], &[]),
+    );
+
+    assert_eq!(missing(result), vec!["wanted"]);
+}
+
+#[test]
+fn test_escaped_expression_renders_literally_without_missing_variable() {
+    let out = run(
+        &[("ci.yml", br"ref: $\{{ github.ref }}")],
+        &filtered_request(&[], &[], &[]),
+    )
+    .expect("escaped expressions need no variables");
+
+    assert_eq!(out["ci.yml"], b"ref: ${{ github.ref }}");
+}
+
+#[test]
+fn test_raw_block_renders_literally_without_missing_variable() {
+    let out = run(
+        &[(
+            "ci.yml",
+            b"{{{{raw}}}}${{ github.ref }} {{ x }}{{{{/raw}}}}",
+        )],
+        &filtered_request(&[], &[], &[]),
+    )
+    .expect("raw blocks need no variables");
+
+    assert_eq!(out["ci.yml"], b"${{ github.ref }} {{ x }}");
+}
+
+#[test]
+fn test_all_real_missing_variables_reported_alongside_escapes_and_raw() {
+    let result = run(
+        &[(
+            "ci.yml",
+            br"$\{{ github.ref }} {{a}} {{{{raw}}}}{{ hidden }}{{{{/raw}}}} {{b}}",
+        )],
+        &filtered_request(&[], &[], &[]),
+    );
+
+    assert_eq!(missing(result), vec!["a", "b"]);
+}
+
+proptest::proptest! {
+    /// Any bytes outside include_patterns survive processing unchanged.
+    #[test]
+    fn prop_non_included_content_is_never_modified(
+        content in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..256),
+        prefix in r"(\{\{ ?[a-z]{0,5} ?\}\}|\\\{\{|\{\{\{\{raw\}\}\}\}){0,3}",
+    ) {
+        for bytes in [content.clone(), [prefix.as_bytes(), b" text"].concat()] {
+            let out = run(
+                &[("data.bin", &bytes)],
+                &filtered_request(&[], &["Cargo.toml"], &[]),
+            );
+            proptest::prop_assert!(out.is_ok(), "failed: {:?}", out);
+            let out = out.unwrap();
+            proptest::prop_assert_eq!(out.get("data.bin"), Some(&bytes));
+        }
+    }
+}
+
+#[test]
+fn test_deeply_nested_subexpressions_return_error_instead_of_aborting() {
+    // Regression guard: ~400 nested subexpressions used to overflow the
+    // upstream Handlebars parser's stack and abort the whole process.
+    for depth in [400usize, 5000] {
+        let nested = format!("{{{{x {}y{}}}}}", "(f ".repeat(depth), ")".repeat(depth));
+        let result = run(
+            &[("deep.txt", nested.as_bytes())],
+            &filtered_request(&[("y", "1")], &[], &[]),
+        );
+        assert!(
+            result.is_err(),
+            "depth {depth} must be rejected with an error, got {result:?}"
+        );
+    }
+}

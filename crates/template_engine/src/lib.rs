@@ -469,15 +469,22 @@ pub struct ProcessedTemplate {
 ///
 /// ## Fields
 ///
-/// * `include_patterns` - Glob patterns for files that should be processed
-/// * `exclude_patterns` - Glob patterns for files that should be skipped
+/// * `include_patterns` - Glob patterns for files whose content is rendered. When
+///   non-empty, files that match no pattern (and are not excluded) are still
+///   copied to the output, but verbatim: their content is neither rendered nor
+///   scanned for variables and is preserved byte-for-byte. Their path is still
+///   templated and a trailing `.template` is still removed.
+/// * `exclude_patterns` - Glob patterns for files that are dropped from the output
 ///
 /// ## Pattern Matching
 ///
 /// - Patterns follow standard glob syntax (`*`, `?`, `**`, etc.)
-/// - Patterns are applied relative to the template repository root
+/// - Patterns are applied relative to the template repository root and match the
+///   source path (before path templating)
 /// - Exclude patterns take precedence over include patterns
-/// - If no include patterns are specified, all files are included by default
+/// - If no include patterns are specified, all files are rendered by default
+/// - Files matching neither an exclude nor an include pattern (when include
+///   patterns are given) are copied verbatim rather than dropped
 ///
 /// ## Examples
 ///
@@ -577,6 +584,17 @@ pub struct TemplateProcessingRequest {
     pub built_in_variables: HashMap<String, String>,
     pub variable_configs: HashMap<String, VariableConfig>,
     pub templating_config: Option<TemplatingConfig>,
+}
+
+/// How [`TemplateProcessor`] treats a template file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileDisposition {
+    /// Matches an exclude pattern: absent from the output.
+    Excluded,
+    /// Not matched by non-empty include patterns: path templated, content copied verbatim.
+    Verbatim,
+    /// Path templated and content rendered (text files).
+    Render,
 }
 
 /// Template processor that handles variable substitution and file processing.
@@ -740,10 +758,14 @@ impl TemplateProcessor {
     ///
     /// 1. Validates all variables according to their configurations
     /// 2. Combines user variables with built-in variables
-    /// 3. Filters files based on include/exclude patterns
-    /// 4. Applies variable substitution to text files
-    /// 5. Copies binary files unchanged
-    /// 6. Removes `.template` suffixes from file names
+    /// 3. Classifies each file (shared by the pre-scan and render passes): files matching
+    ///    an exclude pattern are dropped; when include patterns are non-empty, files
+    ///    matching none of them are copied verbatim; all others are rendered
+    /// 4. Pre-scans paths (and the content of rendered text files) for variables and
+    ///    fails early listing every missing variable
+    /// 5. Applies variable substitution to the content of rendered text files
+    /// 6. Copies binary files and verbatim files unchanged (bytes are never modified)
+    /// 7. Templates every kept file's path and removes `.template` suffixes
     ///
     /// # Errors
     ///
@@ -802,26 +824,18 @@ impl TemplateProcessor {
         let mut all_required_vars = std::collections::HashSet::new();
 
         for (file_path, content) in files {
-            // Skip files that match exclude patterns
-            if let Some(ref config) = request.templating_config {
-                if self.should_exclude_file(file_path, &config.exclude_patterns) {
-                    continue;
-                }
-
-                // Only process files that match include patterns
-                if !config.include_patterns.is_empty()
-                    && !self.should_include_file(file_path, &config.include_patterns)
-                {
-                    continue;
-                }
+            let disposition = self.classify_file(file_path, request.templating_config.as_ref());
+            if disposition == FileDisposition::Excluded {
+                continue;
             }
 
             // Check file path template for variables
             let path_vars = self.handlebars_engine.extract_variables(file_path);
             all_required_vars.extend(path_vars);
 
-            // Check file content for variables (only for text files)
-            if self.is_text_file(content) {
+            // Check file content for variables (only for rendered text files;
+            // verbatim files are never rendered, so their content is not scanned)
+            if disposition == FileDisposition::Render && self.is_text_file(content) {
                 let content_str = String::from_utf8_lossy(content);
                 let content_vars = self.handlebars_engine.extract_variables(&content_str);
                 all_required_vars.extend(content_vars);
@@ -860,18 +874,9 @@ impl TemplateProcessor {
         let mut processed_files = Vec::new();
 
         for (file_path, content) in files {
-            // Skip files that match exclude patterns
-            if let Some(ref config) = request.templating_config {
-                if self.should_exclude_file(file_path, &config.exclude_patterns) {
-                    continue;
-                }
-
-                // Only process files that match include patterns
-                if !config.include_patterns.is_empty()
-                    && !self.should_include_file(file_path, &config.include_patterns)
-                {
-                    continue;
-                }
+            let disposition = self.classify_file(file_path, request.templating_config.as_ref());
+            if disposition == FileDisposition::Excluded {
+                continue;
             }
 
             // Process file path template (with security validation)
@@ -883,21 +888,22 @@ impl TemplateProcessor {
                     reason: format!("File path templating failed: {}", e),
                 })?;
 
-            let processed_content = if self.is_text_file(content) {
-                // Apply Handlebars template processing to text files
-                let content_str = String::from_utf8_lossy(content);
-                let processed_str = self
-                    .handlebars_engine
-                    .render_template(&content_str, &context)
-                    .map_err(|e| Error::VariableValidation {
-                        variable: "template_content".to_string(),
-                        reason: format!("Template rendering failed: {}", e),
-                    })?;
-                processed_str.into_bytes()
-            } else {
-                // Binary files are copied as-is
-                content.clone()
-            };
+            let processed_content =
+                if disposition == FileDisposition::Render && self.is_text_file(content) {
+                    // Apply Handlebars template processing to text files
+                    let content_str = String::from_utf8_lossy(content);
+                    let processed_str = self
+                        .handlebars_engine
+                        .render_template(&content_str, &context)
+                        .map_err(|e| Error::VariableValidation {
+                            variable: "template_content".to_string(),
+                            reason: format!("Template rendering failed: {}", e),
+                        })?;
+                    processed_str.into_bytes()
+                } else {
+                    // Binary files and files not matched by include_patterns are copied as-is
+                    content.clone()
+                };
 
             // Handle .template suffix removal
             let final_path = if processed_path.ends_with(".template") {
@@ -1056,6 +1062,26 @@ impl TemplateProcessor {
         }
 
         Ok(())
+    }
+
+    /// Classifies a file by the templating configuration.
+    ///
+    /// Shared by the pre-scan pass and the render pass so both always agree.
+    /// Patterns are matched against the source path (before path templating).
+    fn classify_file(&self, file_path: &str, config: Option<&TemplatingConfig>) -> FileDisposition {
+        let Some(config) = config else {
+            return FileDisposition::Render;
+        };
+
+        if self.should_exclude_file(file_path, &config.exclude_patterns) {
+            FileDisposition::Excluded
+        } else if !config.include_patterns.is_empty()
+            && !self.should_include_file(file_path, &config.include_patterns)
+        {
+            FileDisposition::Verbatim
+        } else {
+            FileDisposition::Render
+        }
     }
 
     /// Determines if a file should be excluded from processing based on glob patterns.
