@@ -967,3 +967,28 @@ cargo add {{kebab_case project.name}}
         assert!(exceeds_subexpression_depth(&format!("{{{{x {many}}}}}")));
     }
 }
+
+/// Guards `HELPER_NAMES` (used by the variable pre-scan) against drifting from
+/// the helpers the engine registers.
+#[cfg(test)]
+mod helper_names_sync_tests {
+    use crate::handlebars_engine::HELPER_NAMES;
+
+    #[test]
+    fn test_every_registered_helper_is_listed_in_helper_names() {
+        let source = include_str!("handlebars_engine.rs");
+        let registered: Vec<&str> = source
+            .split(".register_helper(\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect();
+
+        assert!(!registered.is_empty(), "no register_helper calls found");
+        for name in registered {
+            assert!(
+                HELPER_NAMES.contains(&name),
+                "helper `{name}` is registered but missing from HELPER_NAMES"
+            );
+        }
+    }
+}
