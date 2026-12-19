@@ -2,7 +2,7 @@
 # Stage 1 – builder
 # Install dependencies and build the SvelteKit Node.js server bundle.
 # =============================================================================
-FROM node:24-slim@sha256:91acba91b842bec0bf7ea6f5e09c644c7ccad72c4996ed9616d861d1c7cd60d4 AS builder
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS builder
 
 # Install pnpm
 RUN corepack enable && corepack prepare pnpm@10.33.0 --activate
@@ -31,7 +31,7 @@ RUN pnpm prune --prod --ignore-scripts
 # Stage 2 – runtime
 # Minimal image that only contains the compiled server and production deps.
 # =============================================================================
-FROM node:24-slim@sha256:91acba91b842bec0bf7ea6f5e09c644c7ccad72c4996ed9616d861d1c7cd60d4 AS runtime
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS runtime
 
 # Run as a non-root user for security hardening.
 RUN addgroup --system --gid 1001 nodejs \
