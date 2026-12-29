@@ -3,7 +3,146 @@
 # This file is read by CI and commit hooks to enforce standards
 
 # Detected languages
-languages: [rust]
+languages: [rust, typescript]
+
+# ---------------------------------------------------------------------------
+# Workflow engine settings (see tools/workflow/README.md)
+# ---------------------------------------------------------------------------
+
+# Commands per toolchain. The engine runs each check once per toolchain: the
+# `rust` commands from the repository root, the `typescript` ones from frontend/.
+# The typescript commands need: pnpm --dir frontend install --frozen-lockfile
+toolchains:
+  default: rust
+
+  detect:
+    - if_exists: "Cargo.toml"
+      toolchain: rust
+    - if_exists: "package.json"
+      toolchain: typescript
+
+  rust:
+    build:             "cargo build --workspace --locked"
+    typecheck:         "cargo check --workspace --all-targets --all-features --locked"
+    # Unit tests only: integration_tests and e2e_tests need GitHub credentials
+    # and create real repositories in the glitchgrove organization. Doc tests
+    # are part of this command because cargo can't run both kinds in one call.
+    test:              "cargo test --workspace --all-features --lib --bins --locked && cargo test --doc --workspace --all-features --exclude integration_tests --locked"
+    test_scoped:       "cargo test -p {package} --all-features --locked"
+    lint:              "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"
+    format_check:      "cargo fmt --all -- --check"
+    coverage:          "cargo llvm-cov --workspace --all-features --lib --bins --json --output-path {out}"
+    mutation:          "cargo mutants --package {package} --timeout 60"
+    mutation_engine:   "cargo-mutants"
+    # From fuzz/, so that its rust-toolchain.toml selects the pinned nightly.
+    fuzz_list:         "cd fuzz && cargo fuzz list --fuzz-dir ."
+    fuzz_run:          "cd fuzz && cargo fuzz run --fuzz-dir . {target} -- -max_total_time={seconds}"
+    fuzz_add:          "cd fuzz && cargo fuzz add --fuzz-dir . {target}"
+    formal:            null
+    property_lib:      "proptest"
+    structural_search: null
+    test_paths:        ["**/*_tests.rs", "**/*_proptests.rs", "**/*_test_support.rs", "crates/integration_tests/", "crates/e2e_tests/", "crates/test_utils/"]
+
+  typescript:
+    build:             "pnpm run build"
+    typecheck:         "pnpm run check"
+    test:              "pnpm run test:coverage"
+    test_scoped:       "pnpm exec vitest run {package}"
+    lint:              "pnpm run lint"
+    format_check:      "pnpm run format:check"
+    coverage:          "pnpm run test:coverage"
+    mutation:          null
+    mutation_engine:   null
+    fuzz_list:         null
+    fuzz_run:          null
+    fuzz_add:          null
+    formal:            null
+    property_lib:      "fast-check"
+    structural_search: null
+    test_paths:        ["**/*.test.ts", "tests/", "e2e/"]
+
+# What `workflow check` runs. Every name needs a command in both blocks above.
+# `fast` runs on every commit, `full` before a push. `stubs` is built in.
+checks:
+  fast: [format_check, lint]
+  full: [format_check, lint, typecheck, build, test, stubs]
+
+# CI runs the checks as separate jobs, and this job reports their result.
+# `workflow doctor` checks that it needs every other job in the workflow, but not
+# that those jobs cover checks.full: when you add a check there, add it to CI too.
+ci:
+  workflow: ".github/workflows/pr.yml"
+  result_job: "ci-result"
+
+# Unfinished code must carry STUB(#<issue>). The list replaces the engine's
+# default one: it is that list without the languages not used here, plus this
+# repository's names for test files.
+stubs:
+  exclude: ["**/*.md", "docs/**", ".llm/**", "tools/workflow/**", "**/tests/**", "**/*.test.*", "**/*_tests.rs", "**/*_proptests.rs"]
+
+# How the RUN phase proves the application works: starts the API and the web UI
+# with generated credentials, exercises them and the CLI, and stops them.
+# It doesn't contact GitHub.
+run:
+  smoke: "node scripts/smoke.mjs"
+  not_runnable: null
+  timeout_seconds: 300
+
+# Minimum mutation score per criticality class. testing.mutation_score_minimum
+# below is the floor for everything.
+mutation_targets:
+  cargo-mutants:
+    safety_critical: 95
+    domain_logic:    85
+    parser:          80
+    api_boundary:    80
+    adapter:         70
+
+# Module paths per criticality class; the first match wins. safety_critical is
+# what handles credentials or decides who may do what.
+criticality:
+  safety_critical: [
+    "crates/auth_handler/**",
+    "crates/repo_roller_api/src/middleware.rs",
+    "crates/repo_roller_api/src/org_membership.rs",
+    "crates/repo_roller_api/src/installation_token_cache.rs",
+    "crates/repo_roller_api/src/rate_limit.rs",
+    "crates/repo_roller_api/src/sanitizing_writer.rs",
+    "crates/repo_roller_core/src/authentication.rs",
+    "crates/repo_roller_core/src/github_auth.rs",
+    "crates/repo_roller_core/src/event_secrets.rs"
+    ]
+  parser: ["crates/template_engine/**"]
+  domain_logic: ["crates/repo_roller_core/**", "crates/config_manager/**"]
+  api_boundary: ["crates/repo_roller_api/**", "crates/repo_roller_cli/**"]
+  adapter: ["crates/github_client/**"]
+
+# Which kind of work a path belongs to (`workflow classify`).
+classify:
+  frontend: ["frontend/**", "docs/spec/ux/**"]
+  backend: ["crates/**", "fuzz/**", "docs/spec/interfaces/**"]
+  infrastructure: [".github/**", "examples/local-stack/**"]
+
+# A change to any of these is always `elevated` risk and can't be lowered.
+risk_paths: [
+  "crates/auth_handler/**",
+  "crates/repo_roller_api/src/middleware.rs",
+  "crates/repo_roller_api/src/org_membership.rs",
+  "crates/repo_roller_api/src/installation_token_cache.rs",
+  "crates/repo_roller_api/src/rate_limit.rs",
+  "crates/repo_roller_api/src/sanitizing_writer.rs",
+  "crates/repo_roller_core/src/authentication.rs",
+  "crates/repo_roller_core/src/github_auth.rs",
+  "crates/repo_roller_core/src/event_secrets.rs",
+  "frontend/src/lib/session.server.ts",
+  "frontend/src/hooks.server.ts",
+  "frontend/src/routes/auth/**",
+  ".github/workflows/**"
+  ]
+
+# ---------------------------------------------------------------------------
+# Technology choices. Versions match Cargo.toml; change both together.
+# ---------------------------------------------------------------------------
 
 # Database (customize for your project)
 database:
@@ -19,11 +158,11 @@ database:
 
 # HTTP client standards
 http_client:
-  rust: reqwest # Standard HTTP client for Rust (not directly used, octocrab uses it)
+  rust: reqwest # Standard HTTP client for Rust; GitHub API calls go through octocrab where it supports them
 
   github_client:
     library: octocrab
-    version: "0.47"
+    version: "0.54"
     rationale: "Most mature GitHub API client for Rust with async support"
     alternatives_rejected: []
 
@@ -91,7 +230,7 @@ logging:
 # Template Engine
 template_engine:
   choice: handlebars
-  version: "6.0"
+  version: "6.4"
   rationale: "Mature Rust implementation, familiar syntax, extensible helpers"
   alternatives_rejected:
     - "jinja2: No mature Rust implementation"
@@ -110,13 +249,13 @@ template_engine:
     - "Resource limits (30s timeout, 100MB memory)"
     - "No network access from template context"
 
-# JWT Handling (for GitHub App authentication)
+# JWT Handling (for API authentication)
 jwt_handling:
   library: jsonwebtoken
-  version: "9.3"
-  rationale: "Required for GitHub App authentication (JWT for installation tokens)"
-  usage: "github_client crate for app authentication only"
-  documentation: "docs/adr/ADR-006-github-app-authentication.md"
+  version: "12"
+  rationale: "Signs and validates the backend JWTs that authenticate API callers"
+  usage: "repo_roller_api crate only; octocrab creates the GitHub App JWTs itself"
+  documentation: "docs/adr/ADR-009-backend-jwt-for-api-authentication.md"
 
 # Type Safety Patterns
 type_safety:
@@ -143,7 +282,7 @@ type_safety:
 # Async Runtime
 async_runtime:
   choice: tokio
-  version: "1.0"
+  version: "1.52"
   features: ["full"]
   rationale: "Standard async runtime for Rust, required by octocrab and axum"
   alternatives_rejected: []
@@ -151,7 +290,7 @@ async_runtime:
 # Web Framework (for API)
 web_framework:
   choice: axum
-  version: "0.7"
+  version: "0.8"
   rationale: "Modern async framework built on tokio, excellent ergonomics, type-safe"
 
   api_versioning: url_based

@@ -1,0 +1,23 @@
+# Written by bootstrap-ai-repo. Commit it, don't edit it: `workflow doctor` compares files with it.
+framework e53acf76812f51d7417aa89e5a2031f106ad9c23
+7224b2f79617927fec181d16b72fb2ba2fe6d219 tools/workflow/workflow.sh
+27784e9fbfc5db13e0db11da112b8aa7297574f7 tools/workflow/workflow.ps1
+d468e19df39eee41f9033776fb136ad9a55c6806 tools/workflow/hook.sh
+0e5564911d042d022852b7d7edb1238ebec414fd tools/workflow/migrate-assertions.sh
+2b0a118b42075385686ca864a93f2ef1bbc30e4b tools/workflow/migrate-assertions.ps1
+926e8d6d9658582b00e1a1342f8ed93e62542118 tools/workflow/README.md
+05a5c05d1bbbc997dc9a3b19bb10fdaf60735992 tools/workflow/checklists.md
+8af22f68c6e8bd3f75258638a3e040e8978af6ae tools/workflow/files.md
+f44e1de47b03a16cf079349d89f7f0d35d9c8260 tools/workflow/lib/Doctor.ps1
+88252c042bd6e670b681bc665c28fc87935080f9 tools/workflow/lib/Gates.ps1
+a037a9bf91108fff44c67e1601ca914cbbe1c992 tools/workflow/lib/Run.ps1
+4a0fdb2c6b1c0565fc80b745816bfdf94ed1a89a tools/workflow/lib/State.ps1
+5d12d8036624d734fe90ca32bacfe69617892c69 tools/workflow/lib/doctor.sh
+d063434584aac2fa0ae2188cb323b67467e1862f tools/workflow/lib/gates.sh
+45647691a875dbe6e2f74dee6043e1cbb8e7858e tools/workflow/lib/pipeline.sh
+05b3b6eb1364a80c3e3babdf3f20fc848c95a756 tools/workflow/lib/run.sh
+ccee811727dd650065eeeb26e15a2243e76ad6dd tools/workflow/lib/state.sh
+522c3abec02c93ce19cfea375688a910be99cc86 workflow/pipelines.yml
+a8a30b8769d4d469eab286bae2490b9c492a747c .githooks/pre-commit
+2e2ffc69e057f8820e5320927d11164eca56fdd2 .githooks/commit-msg
+5a4e5151ad4c899abb368fc85b31e11878407701 .githooks/pre-push
