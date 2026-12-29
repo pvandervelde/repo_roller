@@ -4,9 +4,9 @@
 // so that GitHub API call sites never depend on `prometheus::*` types directly
 // (hexagonal-architecture constraint, docs/spec/constraints.md:138).
 //
-// TDD RED PHASE: `PrometheusGitHubApiMetrics` is stubbed with `todo!()` and
-// MUST be implemented by the Coder. `NoOpGitHubApiMetrics` is fully
-// implemented here (a no-op has no real logic to defer).
+// `PrometheusGitHubApiMetrics` records to a Prometheus registry.
+// `NoOpGitHubApiMetrics` discards everything, for tests and for when metrics
+// are disabled.
 //
 // ## Metric name / label design (Tester's working assumption — not present in
 // the injected Interface Contract; flagged as a spec gap in the test report)
