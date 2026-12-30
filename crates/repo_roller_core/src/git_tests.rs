@@ -20,6 +20,16 @@ fn test_init_local_git_repo_with_main_branch() {
 }
 
 #[test]
+fn test_init_local_git_repo_with_invalid_branch_returns_error() {
+    let temp_dir = TempDir::new().unwrap();
+    let result = init_local_git_repo(&temp_dir, "main\0");
+    assert!(matches!(
+        result,
+        Err(SystemError::GitOperation { operation, .. }) if operation == "set initial branch"
+    ));
+}
+
+#[test]
 fn test_init_local_git_repo_with_custom_branch() {
     let temp_dir = TempDir::new().unwrap();
     let result = init_local_git_repo(&temp_dir, "develop");

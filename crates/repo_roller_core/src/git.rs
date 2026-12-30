@@ -606,7 +606,14 @@ pub fn init_local_git_repo(local_path: &TempDir, default_branch: &str) -> Result
     // Initialize git repository with custom options to set the default branch
     let mut opts = git2::RepositoryInitOptions::new();
     let branch_ref = format!("refs/heads/{}", default_branch);
-    opts.initial_head(&branch_ref); // Set the initial branch to the organization's default
+    // Set the initial branch to the organization's default
+    opts.initial_head(&branch_ref).map_err(|e| {
+        error!("Failed to set the initial branch: {}", e);
+        SystemError::GitOperation {
+            operation: "set initial branch".to_string(),
+            reason: e.to_string(),
+        }
+    })?;
 
     let repo = Repository::init_opts(local_path.path(), &opts).map_err(|e| {
         error!("Failed to initialize git repository: {}", e);
