@@ -6,7 +6,7 @@
 languages: [rust, typescript]
 
 # ---------------------------------------------------------------------------
-# Workflow engine settings (see tools/workflow/README.md)
+# Workflow engine settings (see `bash tools/workflow/workflow.sh doc readme`)
 # ---------------------------------------------------------------------------
 
 # Commands per toolchain. The engine runs each check once per toolchain: the

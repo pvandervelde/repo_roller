@@ -75,7 +75,7 @@ When in doubt, look at existing code in the repository as examples of these patt
 1. Check `docs/adr/` for decisions related to your task, and link the relevant ones in the issue and the ADR's implementation notes, for example "See ADR-005 for context".
 2. Follow the technology choices and standards in `.tech-decisions.yml`. When you change a dependency listed there, update its version in that file too.
 3. Write tests before the implementation.
-4. Run `bash tools/workflow/workflow.sh check` before pushing. The git hooks run the quick checks on commit and the full ones on push. The checks need Rust, Node 24 and pnpm, and the frontend's packages: `pnpm --dir frontend install --frozen-lockfile`.
+4. Run `bash tools/workflow/workflow.sh check` before pushing. It downloads the workflow engine named in `.workflow-version` the first time; `bash tools/workflow/workflow.sh doc files` explains its files. The git hooks run the quick checks on commit and the full ones on push. The checks need Rust, Node 24 and pnpm, and the frontend's packages: `pnpm --dir frontend install --frozen-lockfile`.
 5. Run `node scripts/smoke.mjs` to see the application work. It starts the API and the web UI, and doesn't contact GitHub.
 6. Explain in the commit message why the change is needed.
 7. After pushing to a pull request, wait for its `ci-result` check. It passes only when every job in `.github/workflows/pr.yml` succeeded or was skipped, so work isn't finished while it fails. `gh pr checks <number>` shows it and the job that failed.
