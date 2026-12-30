@@ -45,3 +45,7 @@ mutants.out.old/
 crates/**/proptest-regressions/
 crates/**/proptest-regressions/
 crates/**/proptest-regressions/
+
+# pnpm puts its package store here when the repository is on another filesystem
+# than the home folder, as in the dev container
+.pnpm-store/
