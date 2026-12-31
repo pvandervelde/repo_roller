@@ -1,11 +1,39 @@
 name: PR Pipeline
 
-# Single workflow for all pull request checks.
+# Every check for a pull request. Can also be started by hand for any branch.
 #
-# Structure:
-#   Security gate (OSV + cargo-audit) runs first.
-#   All build, lint, and test jobs are blocked until the gate passes.
-#   workflow_dispatch allows manual runs against any branch.
+# Job graph (arrows are `needs`):
+#
+#   Start immediately and always run
+#     security-scans     (osv-scan-rust, cargo-audit, osv-scan-js)
+#     check  rustfmt  clippy  stubs  cargo-deny  calculate-version
+#     test  doc-test  smoke
+#     frontend-lint  frontend-type-check  frontend-unit-tests  frontend-build
+#
+#   changes --> run only if files they cover changed
+#     frontend-e2e  e2e-tests  integration-tests
+#
+#   every job above --> ci-result  (the single check to require for merging)
+#
+# Why nothing waits for security-scans: a reviewer should see the build and test
+# results even while a vulnerable dependency is being fixed. ci-result still
+# fails, so such a pull request can't pass. The cost is that dependencies are
+# compiled and run, some with the integration test secrets, before the scans
+# have finished.
+#
+# Why nothing is released here: release.yml builds and publishes the binaries
+# and images, and runs the same scans first. This workflow only uploads test
+# results: coverage, logs, reports and pull request comments.
+#
+# Why ci-result exists: rulesets then name one check instead of every job. It
+# always runs, and fails if any job failed or was cancelled. A skipped job
+# counts as passed, because `changes` skips jobs on purpose.
+#
+# When adding a job, add it to ci-result.needs, or its failure won't count.
+#
+# Developers and agents run most of these checks locally with
+# `bash tools/workflow/workflow.sh check`; the commands are in
+# .tech-decisions.yml. When you change a command there, change it here too.
 #
 # Required secrets:
 #   CODECOV_TOKEN                        - Codecov upload token
@@ -32,87 +60,16 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # ── Security gate (runs first, blocks everything else) ────────────────────
+  # ── Security scans ─────────────────────────────────────────────────────────
 
-  osv-scan-rust:
-    name: OSV Rust Scan
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install osv-scanner
-        uses: taiki-e/install-action@216bd52bb8d859cf2dd3fd754f025962bf2a3b23 # osv-scanner
-      - name: Scan Rust dependencies
-        run: |
-          set +e
-          osv-scanner --lockfile=Cargo.lock 2>&1 | tee /tmp/osv-rust.txt
-          SCAN_EXIT="${PIPESTATUS[0]}"
-          set -e
-          if [ "${SCAN_EXIT}" -ne 0 ]; then
-            if grep -qE '^0 vulnerabilities can be fixed\.' /tmp/osv-rust.txt; then
-              echo "::warning::Unfixable vulnerabilities present in Rust dependencies — no action required"
-              exit 0
-            fi
-            exit "${SCAN_EXIT}"
-          fi
-
-  cargo-audit:
-    name: Cargo Audit
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@d3987c21c5eaa7032030b1443adb92ad26c75295 # cargo-audit
-      - name: Run security audit
-        run: |
-          set +e
-          cargo audit 2>&1
-          AUDIT_EXIT=$?
-          set -e
-          if [ "${AUDIT_EXIT}" -ne 0 ]; then
-            FIXABLE=$(cargo audit --json 2>/dev/null \
-              | jq '[.vulnerabilities.list[] | select(.versions.patched | length > 0)] | length' \
-              2>/dev/null || echo "1")
-            if [ "${FIXABLE}" = "0" ]; then
-              echo "::warning::Vulnerabilities found in Rust dependencies but none have a patched version — no action required"
-              exit 0
-            fi
-            exit "${AUDIT_EXIT}"
-          fi
-
-  osv-scan-js:
-    name: OSV JS Scan
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install osv-scanner
-        uses: taiki-e/install-action@216bd52bb8d859cf2dd3fd754f025962bf2a3b23 # osv-scanner
-      - name: Scan JS dependencies
-        run: |
-          set +e
-          osv-scanner --lockfile=frontend/pnpm-lock.yaml 2>&1 | tee /tmp/osv-js.txt
-          SCAN_EXIT="${PIPESTATUS[0]}"
-          set -e
-          if [ "${SCAN_EXIT}" -ne 0 ]; then
-            if grep -qE '^0 vulnerabilities can be fixed\.' /tmp/osv-js.txt; then
-              echo "::warning::Unfixable vulnerabilities present in JS dependencies — no action required"
-              exit 0
-            fi
-            exit "${SCAN_EXIT}"
-          fi
-
-  security-gate:
-    name: Security Gate
-    needs: [osv-scan-rust, cargo-audit, osv-scan-js]
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "All security checks passed"
+  security-scans:
+    name: Security scans
+    uses: ./.github/workflows/security-scans.yml
 
   # ── Path change detection (gates expensive crate jobs) ───────────────────
 
   changes:
     name: Detect changes
-    needs: [security-gate]
     runs-on: ubuntu-latest
     outputs:
       e2e: ${{ steps.set-outputs.outputs.e2e }}
@@ -156,7 +113,6 @@ jobs:
 
   check:
     name: Check
-    needs: [security-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -169,7 +125,6 @@ jobs:
 
   rustfmt:
     name: rustfmt
-    needs: [security-gate]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -187,7 +142,6 @@ jobs:
 
   clippy:
     name: Clippy
-    needs: [security-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -196,24 +150,30 @@ jobs:
           toolchain: stable
           components: clippy
           override: true
-      - run: cargo clippy --all-features -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+  stubs:
+    name: Stub scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Find unfinished code without an issue
+        run: bash tools/workflow/workflow.sh check --only stubs
 
   cargo-deny:
     name: Cargo Deny
-    needs: [security-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
         with:
-          # advisories are covered by osv-scan-rust and cargo-audit in the security gate
+          # advisories are covered by security-scans
           command: check bans licenses sources
 
   # ── Rust tests ────────────────────────────────────────────────────────────
 
   calculate-version:
     name: Calculate version
-    needs: [security-gate]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -301,7 +261,6 @@ jobs:
 
   test:
     name: unit-tests
-    needs: [security-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -330,7 +289,6 @@ jobs:
 
   doc-test:
     name: doc-tests
-    needs: [security-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -343,11 +301,36 @@ jobs:
       - name: Run doc-tests
         run: cargo test --doc --all-features --workspace --exclude integration_tests
 
+  # ── Smoke test ────────────────────────────────────────────────────────────
+
+  # Starts the API and the web UI and sends requests through both. Doesn't
+  # contact GitHub, so it needs no secrets.
+  smoke:
+    name: Smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: frontend/.node-version
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: frontend
+      - name: Run the smoke test
+        run: bash scripts/smoke.sh
+
   # ── Frontend ──────────────────────────────────────────────────────────────
 
   frontend-lint:
     name: Frontend ESLint & Prettier
-    needs: [security-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -369,7 +352,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
         working-directory: frontend
-      # osv-scanner for frontend deps is handled by osv-scan-js in the security gate
+      # osv-scanner for frontend deps is handled by security-scans
       - name: ESLint
         run: pnpm run lint
         working-directory: frontend
@@ -379,7 +362,6 @@ jobs:
 
   frontend-type-check:
     name: Frontend TypeScript & Svelte type-check
-    needs: [security-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -410,7 +392,6 @@ jobs:
 
   frontend-unit-tests:
     name: Frontend unit tests
-    needs: [security-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -445,7 +426,6 @@ jobs:
 
   frontend-build:
     name: Frontend production build
-    needs: [security-gate]
     runs-on: ubuntu-latest
     env:
       # Dummy values required by SvelteKit env validation at build time
@@ -478,7 +458,7 @@ jobs:
 
   frontend-e2e:
     name: Frontend E2E tests
-    needs: [security-gate, changes]
+    needs: [changes]
     if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -522,7 +502,7 @@ jobs:
 
   e2e-tests:
     name: E2E Container Tests
-    needs: [security-gate, changes]
+    needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -756,7 +736,7 @@ jobs:
 
   integration-tests:
     name: Integration Tests
-    needs: [security-gate, changes]
+    needs: [changes]
     if: needs.changes.outputs.integration == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -923,3 +903,42 @@ jobs:
                 body: commentBody
               });
             }
+
+  # ── Result ────────────────────────────────────────────────────────────────
+
+  # Rulesets refer to this job by name, so don't rename it. See the top of this
+  # file for how it works.
+  ci-result:
+    name: ci-result
+    if: ${{ always() }}
+    needs:
+      - security-scans
+      - changes
+      - check
+      - rustfmt
+      - clippy
+      - stubs
+      - cargo-deny
+      - calculate-version
+      - test
+      - doc-test
+      - smoke
+      - frontend-lint
+      - frontend-type-check
+      - frontend-unit-tests
+      - frontend-build
+      - frontend-e2e
+      - e2e-tests
+      - integration-tests
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check the result of every job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<< "$NEEDS"
+          jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$NEEDS" > /dev/null || {
+            echo "::error::At least one job failed or was cancelled"
+            exit 1
+          }

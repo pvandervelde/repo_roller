@@ -33,13 +33,16 @@ mod tests;
 ///
 /// # Example
 ///
-/// ```rust,ignore
-/// use config_manager::{ConfigBasedPolicyProvider, VisibilityPolicyProvider};
+/// ```rust,no_run
+/// use config_manager::{
+///     ConfigBasedPolicyProvider, MetadataRepositoryProvider, VisibilityPolicyProvider,
+/// };
 /// use std::sync::Arc;
 ///
-/// # async fn example() -> anyhow::Result<()> {
-/// # let metadata_provider: Arc<dyn config_manager::MetadataRepositoryProvider> = unimplemented!("provide a MetadataRepositoryProvider implementation");
-/// let provider = ConfigBasedPolicyProvider::new(Arc::new(metadata_provider));
+/// # async fn example(
+/// #     metadata_provider: Arc<dyn MetadataRepositoryProvider>,
+/// # ) -> Result<(), Box<dyn std::error::Error>> {
+/// let provider = ConfigBasedPolicyProvider::new(metadata_provider);
 /// let policy = provider.get_policy("my-org").await?;
 /// # Ok(())
 /// # }

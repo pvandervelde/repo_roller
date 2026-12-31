@@ -610,6 +610,28 @@ mod access_level_try_from_str_tests {
     }
 
     #[test]
+    fn str_parse_gives_the_same_result_as_try_from() {
+        for s in [
+            "none",
+            "read",
+            "triage",
+            "write",
+            "maintain",
+            "admin",
+            "superuser",
+            "",
+            "READ",
+        ] {
+            assert_eq!(
+                s.parse::<AccessLevel>().ok(),
+                AccessLevel::try_from(s).ok(),
+                "Failed for '{s}'"
+            );
+        }
+        assert_eq!("admin".parse::<AccessLevel>().unwrap(), AccessLevel::Admin);
+    }
+
+    #[test]
     fn rejects_unknown_string() {
         assert!(AccessLevel::try_from("superuser").is_err());
         assert!(AccessLevel::try_from("").is_err());

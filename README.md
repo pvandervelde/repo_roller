@@ -66,4 +66,4 @@ curl -X POST http://localhost:3000/api/v1/repositories \
 
 ## License
 
-MIT - See [LICENSE](LICENSE) for details
+Apache-2.0 - See [LICENSE](LICENSE) for details
