@@ -84,11 +84,48 @@ pub fn should_delete(
         // GitHub clock ahead of the runner clock can't protect a new repository.
         CleanupFilter::OlderThan { max_age_hours } => {
             max_age_hours == 0
-                || created_at.unwrap_or(DateTime::UNIX_EPOCH)
+                || created_at_or_epoch(created_at)
                     < now - chrono::Duration::hours(max_age_hours as i64)
         }
         CleanupFilter::PullRequest(pr) => repo_name.contains(&format!("-pr{pr}-")),
         CleanupFilter::Named(name) => repo_name == name,
+    }
+}
+
+/// Creation time used for age checks; a missing value counts as the Unix epoch.
+fn created_at_or_epoch(created_at: Option<DateTime<Utc>>) -> DateTime<Utc> {
+    created_at.unwrap_or(DateTime::UNIX_EPOCH)
+}
+
+/// Log what a [`CleanupFilter::OlderThan`] run decided about a test repository.
+fn log_older_than_selection(
+    repo_name: &str,
+    created_at: Option<DateTime<Utc>>,
+    max_age_hours: u64,
+    selected: bool,
+) {
+    if created_at.is_none() {
+        warn!(
+            repo_name = repo_name,
+            "Repository has no creation timestamp, using epoch for age check"
+        );
+    }
+    let created_at = created_at_or_epoch(created_at);
+
+    if selected {
+        info!(
+            repo_name = repo_name,
+            created_at = %created_at,
+            max_age_hours = max_age_hours,
+            "Found orphaned test repository, attempting deletion"
+        );
+    } else {
+        debug!(
+            repo_name = repo_name,
+            created_at = %created_at,
+            age_hours = (Utc::now() - created_at).num_hours(),
+            "Repository is too new, skipping"
+        );
     }
 }
 
@@ -107,29 +144,7 @@ fn log_selection(
 
     match filter {
         CleanupFilter::OlderThan { max_age_hours } => {
-            if created_at.is_none() {
-                warn!(
-                    repo_name = repo_name,
-                    "Repository has no creation timestamp, using epoch for age check"
-                );
-            }
-            let created_at = created_at.unwrap_or(DateTime::UNIX_EPOCH);
-
-            if selected {
-                info!(
-                    repo_name = repo_name,
-                    created_at = %created_at,
-                    max_age_hours = max_age_hours,
-                    "Found orphaned test repository, attempting deletion"
-                );
-            } else {
-                debug!(
-                    repo_name = repo_name,
-                    created_at = %created_at,
-                    age_hours = (Utc::now() - created_at).num_hours(),
-                    "Repository is too new, skipping"
-                );
-            }
+            log_older_than_selection(repo_name, created_at, max_age_hours, selected);
         }
         CleanupFilter::PullRequest(pr) => {
             if selected {
