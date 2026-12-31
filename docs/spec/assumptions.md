@@ -22,10 +22,10 @@ checked: 2027-01-01
 ```yaml
 id: EXT-0002
 module: rust-toolchain
-claim: "The ubuntu-latest (24.04 and 26.04), windows-latest and macos-latest runner images ship rustup 1.29.3, so they support `rustup toolchain install` with no argument"
+claim: "Every runner image behind ubuntu-latest, windows-latest and macos-latest ships rustup 1.28.0 or later, so each supports `rustup toolchain install` with no argument: ubuntu-latest (Ubuntu 26.04) lists 1.29.4, windows-latest (Windows Server 2025 with VS 2026) and macos-latest (macOS 26 Arm64) list 1.29.3, as does Ubuntu 24.04"
 status: verified
-source: https://github.com/actions/runner-images/tree/main/images (image readmes)
-version: "images dated 2026-11-29 to 2026-12-15, rustup 1.29.3"
+source: https://github.com/actions/runner-images/blob/main/README.md (labels), images/ubuntu/Ubuntu2604-Readme.md, images/ubuntu/Ubuntu2404-Readme.md, images/windows/Windows2025-VS2026-Readme.md, images/macos/macos-26-arm64-Readme.md
+version: "image versions 20261220.41.1 (Ubuntu 26.04), 20261129.29.1 (Ubuntu 24.04), 20261213.340.1 (Windows), 20261215.0569.1 (macOS)"
 checked: 2027-01-01
 ```
 
@@ -299,5 +299,29 @@ claim: "With `--locked`, Cargo fails if it would have to change Cargo.lock"
 status: verified
 source: https://doc.rust-lang.org/cargo/commands/cargo-build.html
 version: "Cargo docs, stable"
+checked: 2027-01-01
+```
+
+### EXT-0026: A closer toolchain file takes precedence
+
+```yaml
+id: EXT-0026
+module: rust-toolchain
+claim: "rustup looks for a toolchain file from the current directory upwards and prefers the closer one, so in fuzz/ it uses fuzz/rust-toolchain.toml and not the root file, unless a `+toolchain` argument, RUSTUP_TOOLCHAIN or a directory override at least as close applies"
+status: verified
+source: https://github.com/rust-lang/rustup/blob/1.29.4/doc/user-guide/src/overrides.md
+version: "rustup 1.29.4"
+checked: 2027-01-01
+```
+
+### EXT-0027: Renovate regex custom managers
+
+```yaml
+id: EXT-0027
+module: renovate
+claim: "A `regex` custom manager, as used in renovate.json, reads the files matching `managerFilePatterns` (a value between slashes is a regular expression), extracts a dependency for each `matchStrings` match with `currentValue` from the named group and the name and datasource from `depNameTemplate` and `datasourceTemplate`, and updates it by replacing `currentValue` with the new version inside the matched text"
+status: verified
+source: https://github.com/renovatebot/renovate/tree/45.60.5/lib/modules/manager/custom/regex (index.ts, strategies.ts, utils.ts, readme.md), lib/util/string-match.ts, lib/workers/repository/update/branch/auto-replace.ts
+version: "Renovate 45.60.5"
 checked: 2027-01-01
 ```
