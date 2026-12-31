@@ -64,6 +64,14 @@ curl -X POST http://localhost:3000/api/v1/repositories \
   -d '{"name": "my-repo", "organization": "myorg", "contentStrategy": "empty"}'
 ```
 
+## Development
+
+[rust-toolchain.toml](./rust-toolchain.toml) pins the Rust version. With rustup installed, run `rustup toolchain install` in the repository to get it, with `clippy` and `rustfmt`.
+
+Renovate raises the version in one pull request. To raise it by hand, change `rust-toolchain.toml`, then update every place that `bash scripts/check-rust-version.sh` reports. Update the image digest in `crates/repo_roller_api/Dockerfile` too: the script doesn't check it.
+
+[AGENTS.md](./AGENTS.md) describes the other tools and checks.
+
 ## License
 
 Apache-2.0 - See [LICENSE](LICENSE) for details
