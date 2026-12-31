@@ -5,7 +5,7 @@
 //! (from test code) and via CLI binaries.
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use github_client::GitHubClient;
 use std::env;
 use tracing::{debug, error, info, warn};
@@ -45,6 +45,39 @@ impl CleanupConfig {
             test_org,
         })
     }
+}
+
+/// Which test repositories a cleanup run selects.
+///
+/// Every filter also requires the name to be a test repository name, see
+/// [`RepositoryCleanup::is_test_repository`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanupFilter<'a> {
+    /// Repositories created more than `max_age_hours` hours ago.
+    OlderThan {
+        /// Minimum age in hours; 0 means no age filter.
+        max_age_hours: u64,
+    },
+    /// Repositories whose name contains `-pr{N}-`, regardless of age.
+    PullRequest(u32),
+    /// The repository with exactly this name, regardless of age.
+    Named(&'a str),
+}
+
+/// Decide whether a cleanup run with `filter` deletes a repository.
+///
+/// A repository that is not a test repository is never selected. `created_at`
+/// only matters for [`CleanupFilter::OlderThan`], where a missing value counts
+/// as the Unix epoch and the age comparison with `now` is strict.
+pub fn should_delete(
+    repo_name: &str,
+    created_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    filter: CleanupFilter<'_>,
+) -> bool {
+    // STUB(#420)
+    let _ = (repo_name, created_at, now, filter);
+    todo!()
 }
 
 /// Repository cleanup operations for test repositories.
@@ -95,6 +128,18 @@ impl RepositoryCleanup {
     /// * `pr_number` - The PR number to clean up repositories for
     pub async fn cleanup_pr_repositories(&self, pr_number: u32) -> Result<Vec<String>> {
         self.cleanup_repositories_internal(0, Some(pr_number)).await
+    }
+
+    /// Find and delete one test repository by its exact name.
+    ///
+    /// Lists the organization and deletes only the test repository named
+    /// exactly `repo_name`, regardless of its age. Returns the names of the
+    /// deleted repositories, which is empty if the listing did not contain it
+    /// or the deletion failed.
+    pub async fn cleanup_named_repository(&self, repo_name: &str) -> Result<Vec<String>> {
+        // STUB(#420)
+        let _ = (self, repo_name);
+        todo!()
     }
 
     /// Check if a repository name matches misnamed test repository patterns.
