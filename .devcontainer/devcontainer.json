@@ -6,7 +6,7 @@
     // Keep in step with frontend/.node-version, and with packageManager in
     // frontend/package.json.
     "ghcr.io/devcontainers/features/node:1": {
-      "version": "24",
+      "version": "26",
       "pnpmVersion": "12.23.0"
     },
     // The latest stable Rust, as in CI. Fuzzing uses the nightly pinned in
