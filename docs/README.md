@@ -17,6 +17,7 @@ Welcome to the RepoRoller documentation. Start here to understand the system and
 - **[catalog.md](catalog.md)** — What exists and where to find it (prevent duplication)
 - **[ADRs](adr/README.md)** — Architecture Decision Records explaining why we built it this way
 - **[.tech-decisions.yml](../.tech-decisions.yml)** — Technology choices and enforceable standards
+- **[escaped-defects.md](escaped-defects.md)** — Defects found later than they should have been, and why they were missed
 
 ### Detailed Specifications
 
