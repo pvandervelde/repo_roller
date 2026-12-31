@@ -84,7 +84,7 @@ stubs:
 # with generated credentials, exercises them and the CLI, and stops them.
 # It doesn't contact GitHub.
 run:
-  smoke: "node scripts/smoke.mjs"
+  smoke: "bash scripts/smoke.sh"
   not_runnable: null
   timeout_seconds: 300
 

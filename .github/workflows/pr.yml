@@ -325,7 +325,7 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
         working-directory: frontend
       - name: Run the smoke test
-        run: node scripts/smoke.mjs
+        run: bash scripts/smoke.sh
 
   # ── Frontend ──────────────────────────────────────────────────────────────
 
