@@ -4,6 +4,11 @@ name: Release
 # release/* PR is merged.  This workflow builds CLI binaries for the
 # supported platforms and a Docker image for the API server, then uploads
 # them as assets on the release.
+#
+# The security scans run first, and nothing is built or published if they fail.
+# The GitHub Release then exists without assets. The tag can't pick up a fix, so
+# fix the dependency and release a new version; re-running only helps if the
+# scan itself broke.
 
 on:
     release:
@@ -17,10 +22,20 @@ permissions:
 
 jobs:
     # ─────────────────────────────────────────────────────────────────────────
+    # Security scans: every job below waits for them
+    # ─────────────────────────────────────────────────────────────────────────
+    security-scans:
+        name: Security scans
+        permissions:
+            contents: read
+        uses: ./.github/workflows/security-scans.yml
+
+    # ─────────────────────────────────────────────────────────────────────────
     # CLI binaries
     # ─────────────────────────────────────────────────────────────────────────
     build-cli:
         name: Build CLI — ${{ matrix.target }}
+        needs: [security-scans]
         runs-on: ${{ matrix.os }}
         strategy:
             fail-fast: false
@@ -143,6 +158,7 @@ jobs:
     # ─────────────────────────────────────────────────────────────────────────
     build-api-image:
         name: Build API Docker image
+        needs: [security-scans]
         runs-on: ubuntu-latest
 
         steps:
@@ -200,6 +216,7 @@ jobs:
     # ─────────────────────────────────────────────────────────────────────────
     build-frontend-image:
         name: Build frontend Docker image
+        needs: [security-scans]
         runs-on: ubuntu-latest
 
         steps:

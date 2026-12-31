@@ -5,9 +5,9 @@
 // that the HTTP layer never depends on `prometheus::*` types directly outside
 // this module (hexagonal-architecture constraint, docs/spec/constraints.md:138).
 //
-// TDD RED PHASE: `PrometheusHttpMetrics` and `http_metrics_middleware` are
-// stubbed with `todo!()` and MUST be implemented by the Coder.
-// `NoOpHttpMetrics` is fully implemented (a no-op has no real logic to defer).
+// `http_metrics_middleware` records each request through `HttpMetrics`.
+// `PrometheusHttpMetrics` writes to a Prometheus registry; `NoOpHttpMetrics`
+// discards everything and is only used in tests.
 //
 // ## Metric name / label design (Tester's working assumption — not present in
 // the injected Interface Contract; flagged as a spec gap in the test report)

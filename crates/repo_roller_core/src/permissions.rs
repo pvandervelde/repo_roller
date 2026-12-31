@@ -511,6 +511,28 @@ fn parse_access_level(s: &str) -> Result<AccessLevel, PermissionConfigError> {
     }
 }
 
+impl std::str::FromStr for AccessLevel {
+    type Err = PermissionConfigError;
+
+    /// Parses the same values as `TryFrom<&str>`, for use with [`str::parse`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PermissionConfigError::InvalidLevel`] for unrecognised input.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use repo_roller_core::permissions::AccessLevel;
+    ///
+    /// assert_eq!("write".parse::<AccessLevel>().unwrap(), AccessLevel::Write);
+    /// assert!("WRITE".parse::<AccessLevel>().is_err());
+    /// ```
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        parse_access_level(s)
+    }
+}
+
 impl TryFrom<&str> for AccessLevel {
     type Error = PermissionConfigError;
 

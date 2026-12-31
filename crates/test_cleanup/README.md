@@ -136,4 +136,4 @@ RUST_LOG=debug cargo test --package test_cleanup -- --nocapture
 
 ## License
 
-Licensed under either of Apache License 2.0 or MIT license at your option.
+Licensed under the Apache License 2.0 - see the [LICENSE](../../LICENSE) file for details.

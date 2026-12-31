@@ -74,18 +74,28 @@ mod designation_tests;
 ///
 /// ```no_run
 /// use async_trait::async_trait;
-/// use config_manager::{TemplateRepository, TemplateConfig, ConfigurationResult};
+/// use config_manager::{
+///     ConfigurationError, ConfigurationResult, TemplateConfig, TemplateRepository,
+/// };
+/// use std::collections::HashMap;
 ///
-/// # struct MyTemplateRepo;
+/// /// Templates held in memory, keyed by organization and template name.
+/// struct InMemoryTemplates(HashMap<(String, String), TemplateConfig>);
+///
 /// #[async_trait]
-/// impl TemplateRepository for MyTemplateRepo {
+/// impl TemplateRepository for InMemoryTemplates {
 ///     async fn load_template_config(
 ///         &self,
 ///         org: &str,
 ///         template_name: &str,
 ///     ) -> ConfigurationResult<TemplateConfig> {
-///         // Implementation...
-///         unimplemented!()
+///         self.0
+///             .get(&(org.to_string(), template_name.to_string()))
+///             .cloned()
+///             .ok_or_else(|| ConfigurationError::TemplateNotFound {
+///                 org: org.to_string(),
+///                 template: template_name.to_string(),
+///             })
 ///     }
 ///
 ///     async fn template_exists(
@@ -93,8 +103,9 @@ mod designation_tests;
 ///         org: &str,
 ///         template_name: &str,
 ///     ) -> ConfigurationResult<bool> {
-///         // Implementation...
-///         unimplemented!()
+///         Ok(self
+///             .0
+///             .contains_key(&(org.to_string(), template_name.to_string())))
 ///     }
 /// }
 /// ```
