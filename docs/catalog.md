@@ -66,7 +66,7 @@ Add to this whenever a reusable component becomes "the standard way".
 
 - **`crates/test_cleanup/`** — Test repository cleanup utilities
   Use when: Cleaning up test repositories after test runs
-  Key exports: Cleanup functions for test repositories
+  Key exports: Cleanup functions for test repositories; `CleanupFilter` and `should_delete` (pure selection rule for which repositories a cleanup deletes); `RepositoryCleanup::cleanup_named_repository` (delete one test repository by exact name)
   Notes: See also `tests/cleanup-repos.ps1`
 
 ## Common Building Blocks
