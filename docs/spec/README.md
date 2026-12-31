@@ -29,6 +29,7 @@ Technical system design and component organization.
 - [**Constraints**](constraints.md) - Implementation constraints and architectural rules
 - [**Assertions**](assertions.md) - Behavioral specifications and testable requirements
 - [**Tradeoffs**](tradeoffs.md) - Architectural alternatives and decisions
+- [**Assumptions**](assumptions.md) - What the design relies on about external systems, and whether it was checked
 
 ### 📝 Requirements
 
