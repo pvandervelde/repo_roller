@@ -1,0 +1,37 @@
+{
+  "name": "repo_roller",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {},
+    // Keep in step with frontend/.node-version, and with packageManager in
+    // frontend/package.json.
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "24",
+      "pnpmVersion": "12.23.0"
+    },
+    // The latest stable Rust, as in CI. Fuzzing uses the nightly pinned in
+    // fuzz/rust-toolchain.toml, which rustup installs when it is needed.
+    "ghcr.io/devcontainers/features/rust:1": {
+      "version": "latest",
+      "profile": "minimal",
+      "components": "clippy,rustfmt,rust-src,rust-analyzer"
+    },
+    // The end-to-end tests build and run the API's image.
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
+  },
+  "postCreateCommand": "pnpm --dir frontend install --frozen-lockfile --ignore-scripts",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "dbaeumer.vscode-eslint",
+        "EditorConfig.EditorConfig",
+        "esbenp.prettier-vscode",
+        "rust-lang.rust-analyzer",
+        "svelte.svelte-vscode"
+      ],
+      "settings": {
+        "files.eol": "\n"
+      }
+    }
+  }
+}
