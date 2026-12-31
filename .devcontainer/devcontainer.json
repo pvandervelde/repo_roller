@@ -9,10 +9,10 @@
       "version": "24",
       "pnpmVersion": "12.23.0"
     },
-    // The latest stable Rust, as in CI. Fuzzing uses the nightly pinned in
+    // Keep in step with rust-toolchain.toml. Fuzzing uses the nightly pinned in
     // fuzz/rust-toolchain.toml, which rustup installs when it is needed.
     "ghcr.io/devcontainers/features/rust:1": {
-      "version": "latest",
+      "version": "1.101.0",
       "profile": "minimal",
       "components": "clippy,rustfmt,rust-src,rust-analyzer"
     },

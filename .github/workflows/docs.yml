@@ -17,6 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # The documentation is built with nightly. Without this, rust-toolchain.toml
+    # takes precedence over the toolchain installed below.
+    env:
+      RUSTUP_TOOLCHAIN: nightly
     steps:
       - name: Checkout source code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

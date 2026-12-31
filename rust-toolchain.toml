@@ -1,0 +1,7 @@
+# The Rust version for development, CI, release builds and the git hooks. The API's
+# Dockerfile, the dev container and crates/repo_roller_api/README.md name it too:
+# Renovate updates them together, and scripts/check-rust-version.sh fails if they
+# differ. Fuzzing uses the nightly in fuzz/rust-toolchain.toml.
+[toolchain]
+channel = "1.101.0"
+components = ["clippy", "rustfmt"]
