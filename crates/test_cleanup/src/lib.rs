@@ -75,9 +75,88 @@ pub fn should_delete(
     now: DateTime<Utc>,
     filter: CleanupFilter<'_>,
 ) -> bool {
-    // STUB(#420)
-    let _ = (repo_name, created_at, now, filter);
-    todo!()
+    if !RepositoryCleanup::is_test_repository(repo_name) {
+        return false;
+    }
+
+    match filter {
+        // 0 means "delete all test repos": no age comparison, so that a
+        // GitHub clock ahead of the runner clock can't protect a new repository.
+        CleanupFilter::OlderThan { max_age_hours } => {
+            max_age_hours == 0
+                || created_at.unwrap_or(DateTime::UNIX_EPOCH)
+                    < now - chrono::Duration::hours(max_age_hours as i64)
+        }
+        CleanupFilter::PullRequest(pr) => repo_name.contains(&format!("-pr{pr}-")),
+        CleanupFilter::Named(name) => repo_name == name,
+    }
+}
+
+/// Log what a cleanup run decided about a repository.
+///
+/// Repositories that are not test repositories are not logged.
+fn log_selection(
+    repo_name: &str,
+    created_at: Option<DateTime<Utc>>,
+    filter: CleanupFilter<'_>,
+    selected: bool,
+) {
+    if !RepositoryCleanup::is_test_repository(repo_name) {
+        return;
+    }
+
+    match filter {
+        CleanupFilter::OlderThan { max_age_hours } => {
+            if created_at.is_none() {
+                warn!(
+                    repo_name = repo_name,
+                    "Repository has no creation timestamp, using epoch for age check"
+                );
+            }
+            let created_at = created_at.unwrap_or(DateTime::UNIX_EPOCH);
+
+            if selected {
+                info!(
+                    repo_name = repo_name,
+                    created_at = %created_at,
+                    max_age_hours = max_age_hours,
+                    "Found orphaned test repository, attempting deletion"
+                );
+            } else {
+                debug!(
+                    repo_name = repo_name,
+                    created_at = %created_at,
+                    age_hours = (Utc::now() - created_at).num_hours(),
+                    "Repository is too new, skipping"
+                );
+            }
+        }
+        CleanupFilter::PullRequest(pr) => {
+            if selected {
+                info!(
+                    repo_name = repo_name,
+                    pr_number = pr,
+                    "Found PR {} repository, attempting deletion",
+                    pr
+                );
+            } else {
+                debug!(
+                    repo_name = repo_name,
+                    pr_number = pr,
+                    "Skipping repository - not from PR {}",
+                    pr
+                );
+            }
+        }
+        CleanupFilter::Named(_) => {
+            if selected {
+                info!(
+                    repo_name = repo_name,
+                    "Found named test repository, attempting deletion"
+                );
+            }
+        }
+    }
 }
 
 /// Repository cleanup operations for test repositories.
@@ -113,7 +192,7 @@ impl RepositoryCleanup {
     /// (test-repo-roller-* and e2e-repo-roller-*) that are older than
     /// the specified age and deletes them.
     pub async fn cleanup_orphaned_repositories(&self, max_age_hours: u64) -> Result<Vec<String>> {
-        self.cleanup_repositories_internal(max_age_hours, None)
+        self.cleanup_repositories_internal(CleanupFilter::OlderThan { max_age_hours })
             .await
     }
 
@@ -127,7 +206,8 @@ impl RepositoryCleanup {
     ///
     /// * `pr_number` - The PR number to clean up repositories for
     pub async fn cleanup_pr_repositories(&self, pr_number: u32) -> Result<Vec<String>> {
-        self.cleanup_repositories_internal(0, Some(pr_number)).await
+        self.cleanup_repositories_internal(CleanupFilter::PullRequest(pr_number))
+            .await
     }
 
     /// Find and delete one test repository by its exact name.
@@ -137,9 +217,8 @@ impl RepositoryCleanup {
     /// deleted repositories, which is empty if the listing did not contain it
     /// or the deletion failed.
     pub async fn cleanup_named_repository(&self, repo_name: &str) -> Result<Vec<String>> {
-        // STUB(#420)
-        let _ = (self, repo_name);
-        todo!()
+        self.cleanup_repositories_internal(CleanupFilter::Named(repo_name))
+            .await
     }
 
     /// Check if a repository name matches misnamed test repository patterns.
@@ -316,34 +395,32 @@ impl RepositoryCleanup {
         Ok(deleted_repos)
     }
 
-    /// Internal method to clean up repositories with optional PR filtering.
-    ///
-    /// # Arguments
-    ///
-    /// * `max_age_hours` - Maximum age for repositories (ignored if pr_number is Some)
-    /// * `pr_number` - Optional PR number to filter by
+    /// Internal method to delete the repositories that `filter` selects.
     async fn cleanup_repositories_internal(
         &self,
-        max_age_hours: u64,
-        pr_number: Option<u32>,
+        filter: CleanupFilter<'_>,
     ) -> Result<Vec<String>> {
-        if let Some(pr) = pr_number {
-            info!(
+        match filter {
+            CleanupFilter::OlderThan { max_age_hours } => info!(
+                org = self.test_org,
+                max_age_hours = max_age_hours,
+                "Searching for orphaned test repositories"
+            ),
+            CleanupFilter::PullRequest(pr) => info!(
                 org = self.test_org,
                 pr_number = pr,
                 "Searching for test repositories from PR {}",
                 pr
-            );
-        } else {
-            info!(
+            ),
+            CleanupFilter::Named(repo_name) => info!(
                 org = self.test_org,
-                max_age_hours = max_age_hours,
-                "Searching for orphaned test repositories"
-            );
+                repo_name = repo_name,
+                "Searching for a test repository by name"
+            ),
         }
 
         let mut deleted_repos = Vec::new();
-        let cutoff_time = Utc::now() - chrono::Duration::hours(max_age_hours as i64);
+        let now = Utc::now();
 
         // Get installation token for the organization
         let installation_token = self
@@ -404,75 +481,11 @@ impl RepositoryCleanup {
 
                     for repo in repos.items {
                         let repo_name = repo.name;
+                        let selected = should_delete(&repo_name, repo.created_at, now, filter);
+                        log_selection(&repo_name, repo.created_at, filter, selected);
 
-                        // Check if this is a test repository
-                        if !Self::is_test_repository(&repo_name) {
-                            continue;
-                        }
-
-                        // If filtering by PR, check if this repo matches the PR pattern
-                        if let Some(pr) = pr_number {
-                            let pr_pattern = format!("-pr{}-", pr);
-                            if !repo_name.contains(&pr_pattern) {
-                                debug!(
-                                    repo_name = repo_name,
-                                    pr_number = pr,
-                                    "Skipping repository - not from PR {}",
-                                    pr
-                                );
-                                continue;
-                            }
-
-                            info!(
-                                repo_name = repo_name,
-                                pr_number = pr,
-                                "Found PR {} repository, attempting deletion",
-                                pr
-                            );
-
-                            if self.delete_repository(&repo_name).await.is_ok() {
-                                deleted_repos.push(repo_name);
-                            }
-                        } else {
-                            // Age-based cleanup
-                            let created_at = match repo.created_at {
-                                Some(timestamp) => timestamp,
-                                None => {
-                                    warn!(
-                                        repo_name = repo_name,
-                                        "Repository has no creation timestamp, using epoch for age check"
-                                    );
-                                    chrono::DateTime::from_timestamp(0, 0).unwrap_or_else(Utc::now)
-                                }
-                            };
-
-                            // When max_age_hours == 0 the caller means "delete
-                            // ALL test repos regardless of age" (no age filter).
-                            // This avoids a clock-skew false-negative where
-                            // GitHub's server clock is slightly ahead of the
-                            // runner clock, making a just-created repo appear
-                            // to have a created_at in the future.
-                            let is_old_enough = max_age_hours == 0 || created_at < cutoff_time;
-
-                            if is_old_enough {
-                                info!(
-                                    repo_name = repo_name,
-                                    created_at = %created_at,
-                                    cutoff_time = %cutoff_time,
-                                    "Found orphaned test repository, attempting deletion"
-                                );
-
-                                if self.delete_repository(&repo_name).await.is_ok() {
-                                    deleted_repos.push(repo_name);
-                                }
-                            } else {
-                                debug!(
-                                    repo_name = repo_name,
-                                    created_at = %created_at,
-                                    age_hours = (Utc::now() - created_at).num_hours(),
-                                    "Repository is too new, skipping"
-                                );
-                            }
+                        if selected && self.delete_repository(&repo_name).await.is_ok() {
+                            deleted_repos.push(repo_name);
                         }
                     }
 
