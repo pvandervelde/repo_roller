@@ -27,7 +27,12 @@ if ! [[ "$pinned" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
-expect "$DOCKERFILE" "$(sed -n 's/^FROM rust:\([^-@ ]*\)-bookworm@sha256:.*/\1/p' "$DOCKERFILE")"
+# Every stage built from a rust image. A line without the expected tag and digest
+# stays whole, so it is reported.
+expect "$DOCKERFILE" "$(sed -nE '/^FROM +(--[^ ]+ +)*rust[: @]/{
+  s/^FROM +(--[^ ]+ +)*rust:([^-@ ]*)-bookworm@sha256:.*/\2/
+  p
+}' "$DOCKERFILE" | sort -u)"
 
 expect "$DEVCONTAINER" "$(sed -n '/features\/rust:/,/}/s/.*"version": *"\([^"]*\)".*/\1/p' "$DEVCONTAINER")"
 
@@ -40,12 +45,13 @@ done < <(find ./*.md crates docs -name '*.md' ! -name CHANGELOG.md ! -name assum
 
 # Workflows take the version from rust-toolchain.toml. Only docs.yml, which
 # needs nightly, may use an action that installs a toolchain of its own choice.
-own_version='rustup +(update|default|override)'
-own_version+='|(toolchain:|rust-version:|RUSTUP_TOOLCHAIN[:=]|--toolchain[ =]|toolchain +install( +--[a-z-]+)*|(cargo|rustc) +\+)'
+own_version='rustup +(update|default|override|install|run)'
+own_version+='|(toolchain:|rust-version:|RUSTUP_TOOLCHAIN[:=]|--toolchain[ =]|toolchain +(install|add)( +[^ |;&]+)*|(cargo|rustc) +\+)'
 own_version+=" *[\"']?(stable|beta|1\.[0-9])"
-for workflow in .github/workflows/*.yml; do
+shopt -s nullglob
+for workflow in .github/workflows/*.{yml,yaml} .github/actions/*/action.{yml,yaml}; do
   pattern=$own_version
-  [[ "$workflow" == */docs.yml ]] || pattern+='|dtolnay/rust-toolchain@'
+  [[ "$workflow" == */workflows/docs.yml ]] || pattern+='|dtolnay/rust-toolchain@'
   # Comment lines don't count.
   if found=$(grep -nE "$pattern" "$workflow" | grep -vE '^[0-9]+: *#'); then
     report "$workflow chooses its own Rust version:"$'\n'"$found"
