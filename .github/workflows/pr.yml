@@ -802,14 +802,6 @@ jobs:
           echo "🧪 Running full integration test suite..."
           cargo test --package integration_tests -- --nocapture --test-threads=1
 
-      - name: Upload test report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: integration-test-report
-          path: integration-test-report.md
-          retention-days: 30
-
       - name: Upload test logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -839,15 +831,6 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
-            const fs = require('fs');
-
-            let reportContent = '';
-            try {
-              reportContent = fs.readFileSync('integration-test-report.md', 'utf8');
-            } catch (error) {
-              reportContent = '❌ Integration test report not generated - tests may have failed to start.';
-            }
-
             const success = '${{ job.status }}' === 'success';
             const statusEmoji = success ? '✅' : '❌';
             const statusText = success ? 'PASSED' : 'FAILED';
@@ -858,15 +841,6 @@ jobs:
             **Workflow**: \`${{ github.workflow }}\`
             **Run ID**: [\`${{ github.run_id }}\`](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
             **Commit**: \`${{ github.sha }}\`
-
-            <details>
-            <summary>📊 Detailed Test Report</summary>
-
-            \`\`\`
-            ${reportContent}
-            \`\`\`
-
-            </details>
 
             ${success ?
               '🎉 All integration tests passed! The changes are ready for review.' :
