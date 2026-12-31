@@ -16,6 +16,26 @@
   "osvVulnerabilityAlerts": true,
   "minimumReleaseAge": "72 hours",
   "internalChecksFilter": "strict",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The Rust version of the dev container's rust feature",
+      "managerFilePatterns": ["/^\\.devcontainer/devcontainer\\.json$/"],
+      "matchStrings": [
+        "features/rust:1\":\\s*\\{\\s*\"version\":\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "depNameTemplate": "rust",
+      "datasourceTemplate": "rust-version"
+    },
+    {
+      "customType": "regex",
+      "description": "The Rust version named in the API's README",
+      "managerFilePatterns": ["/^crates/repo_roller_api/README\\.md$/"],
+      "matchStrings": ["[Rr]ust[ :-](?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "rust",
+      "datasourceTemplate": "rust-version"
+    }
+  ],
   "packageRules": [
     {
       "description": "Security patches bypass the 72h delay — merge fast but still require review",
@@ -53,6 +73,12 @@
       "schedule": [
         "on the first day of the month"
       ]
+    },
+    {
+      "description": "One pull request for every place that names the Rust version; the fuzzing nightly is updated separately",
+      "matchDepNames": ["rust"],
+      "matchFileNames": ["!fuzz/**"],
+      "groupName": "rust"
     }
   ],
   "pinDigests": true,
