@@ -15,6 +15,9 @@ name: PR Pipeline
 #
 #   every job above --> ci-result  (the single check to require for merging)
 #
+# Why every base branch is accepted: stacked pull requests have another pull
+# request's branch as their base, not master, and need ci-result as well.
+#
 # Why nothing waits for security-scans: a reviewer should see the build and test
 # results even while a vulnerable dependency is being fixed. ci-result still
 # fails, so such a pull request can't pass. The cost is that dependencies are
@@ -45,8 +48,6 @@ name: PR Pipeline
 
 on:
   pull_request:
-    branches:
-      - master
   workflow_dispatch:
 
 concurrency:
