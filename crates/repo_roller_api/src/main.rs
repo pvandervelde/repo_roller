@@ -386,6 +386,9 @@ impl AppState {
     /// Useful for GitHub Enterprise deployments and for pointing at a mock
     /// server in tests.
     ///
+    /// Only API requests use `url`. Git clone and push URLs stay on
+    /// https://github.com, whatever the host.
+    ///
     /// Call this before the state serves a request, and not on a clone of a
     /// state that has: clones share one installation token cache.
     pub fn with_github_api_base_url(mut self, url: impl Into<String>) -> Self {

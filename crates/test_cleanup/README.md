@@ -83,6 +83,22 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
+### Using a fake GitHub server in tests
+
+`RepositoryCleanup::with_app_credentials` takes the App credentials and a GitHub API base URL, and uses that host for installation tokens, listing and deletion:
+
+```rust
+let cleanup = RepositoryCleanup::with_app_credentials(
+    app_id,
+    &private_key,
+    "demo-org".to_string(),
+    Some("http://127.0.0.1:8080"), // None is https://api.github.com
+)
+.await?;
+```
+
+The host can only be set in code: neither the binaries nor the environment variables offer it. `RepositoryCleanup::new` always requests installation tokens and deletes on `https://api.github.com`, whatever host its client uses.
+
 ## Choosing Which Repositories Are Deleted
 
 `should_delete(repo_name, created_at, now, filter)` decides, without calling GitHub, whether a run with a `CleanupFilter` deletes a repository. Every variant requires the name to start with `test-repo-roller-` or `e2e-repo-roller-`.
