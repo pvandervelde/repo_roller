@@ -65,6 +65,7 @@ uuid.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 
 [dev-dependencies]
+test_utils = { path = "../test_utils" }
 base64.workspace = true
 ctor = "=1.0.14"
 http-body-util = "=0.1.5"

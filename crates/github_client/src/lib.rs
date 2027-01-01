@@ -84,6 +84,11 @@ mod span_hierarchy_tests;
 #[path = "lib_proptests.rs"]
 mod proptests;
 
+// Tests of the GitHub host override (#383).
+#[cfg(test)]
+#[path = "base_url_tests.rs"]
+mod base_url_tests;
+
 /// A client for interacting with the GitHub API, authenticated as a GitHub App.
 ///
 /// This struct provides a high-level interface for GitHub API operations using
@@ -2393,8 +2398,7 @@ impl RepositoryClient for GitHubClient {
     ) -> Result<(), Error> {
         info!(name = name, "Creating repository label");
 
-        // Construct the full API URL (octocrab's _post requires full URL, not relative path)
-        let url = format!("https://api.github.com/repos/{}/{}/labels", owner, repo);
+        let url = label_path(owner, repo, None);
         let body = serde_json::json!({
             "name": name,
             "color": color,
@@ -2426,10 +2430,7 @@ impl RepositoryClient for GitHubClient {
                     );
 
                     // Update the existing label using PATCH
-                    let update_url = format!(
-                        "https://api.github.com/repos/{}/{}/labels/{}",
-                        owner, repo, name
-                    );
+                    let update_url = label_path(owner, repo, Some(name));
                     let update_result = self.client._patch(&update_url, Some(&body)).await;
 
                     match update_result {
@@ -4201,6 +4202,27 @@ pub async fn create_app_client(app_id: u64, private_key: &str) -> Result<Octocra
     info!(app_id = app_id, "Successfully created GitHub App client");
 
     Ok(octocrab)
+}
+
+/// GitHub App (JWT) client for `base_url`, or for https://api.github.com when `None`.
+///
+/// # Errors
+///
+/// [`Error::AuthError`] if the private key isn't a valid RSA PEM or the client
+/// can't be built, and [`Error::ApiError`] if `base_url` isn't a valid URI.
+pub async fn create_app_client_with_base_url(
+    app_id: u64,
+    private_key: &str,
+    base_url: Option<&str>,
+) -> Result<Octocrab, Error> {
+    let _ = (app_id, private_key, base_url);
+    todo!() // STUB(#383)
+}
+
+/// `/repos/{owner}/{repo}/labels`, followed by `/{name}` when `name` is given.
+fn label_path(owner: &str, repo: &str, name: Option<&str>) -> String {
+    let _ = (owner, repo, name);
+    todo!() // STUB(#383)
 }
 
 /// Creates an Octocrab client authenticated with a personal access token.

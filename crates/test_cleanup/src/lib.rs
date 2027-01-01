@@ -181,6 +181,9 @@ fn log_selection(
 pub struct RepositoryCleanup {
     client: GitHubClient,
     test_org: String,
+    /// Host of the installation clients; `None` is https://api.github.com.
+    #[allow(dead_code)] // STUB(#383)
+    api_base_url: Option<String>,
 }
 
 impl RepositoryCleanup {
@@ -191,7 +194,27 @@ impl RepositoryCleanup {
     /// * `client` - Authenticated GitHub client
     /// * `test_org` - Organization name where test repositories exist
     pub fn new(client: GitHubClient, test_org: String) -> Self {
-        Self { client, test_org }
+        Self {
+            client,
+            test_org,
+            api_base_url: None,
+        }
+    }
+
+    /// Cleanup that uses one host for installation tokens, listing and deletion.
+    ///
+    /// # Errors
+    ///
+    /// The error of `github_client::create_app_client_with_base_url` if the key
+    /// or the URI is invalid.
+    pub async fn with_app_credentials(
+        app_id: u64,
+        private_key: &str,
+        test_org: String,
+        base_url: Option<&str>,
+    ) -> Result<Self> {
+        let _ = (app_id, private_key, test_org, base_url);
+        todo!() // STUB(#383)
     }
 
     /// Check if a repository name matches test repository naming patterns.
@@ -591,3 +614,7 @@ pub fn init_logging() {
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "host_tests.rs"]
+mod host_tests;

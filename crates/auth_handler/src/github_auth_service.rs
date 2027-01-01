@@ -29,6 +29,7 @@ use secrecy::{ExposeSecret, SecretString};
 /// # Ok(())
 /// # }
 /// ```
+#[derive(Clone)]
 pub struct GitHubAuthService {
     app_id: u64,
     /// PEM-encoded private key.  Wrapped in `SecretString` so that the value is
@@ -50,6 +51,13 @@ impl GitHubAuthService {
             app_id,
             private_key: SecretString::from(private_key.into()),
         }
+    }
+
+    /// Request installation tokens from `api_base_url`.
+    #[must_use]
+    pub fn with_api_base_url(self, api_base_url: impl Into<String>) -> Self {
+        let _ = api_base_url.into();
+        todo!() // STUB(#383)
     }
 }
 
@@ -86,3 +94,7 @@ impl std::fmt::Debug for GitHubAuthService {
             .finish()
     }
 }
+
+#[cfg(test)]
+#[path = "github_auth_service_tests.rs"]
+mod tests;

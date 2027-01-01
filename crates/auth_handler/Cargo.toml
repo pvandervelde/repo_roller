@@ -14,3 +14,7 @@ async-trait.workspace = true
 github_client = { path = "../github_client" }
 secrecy.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+test_utils = { path = "../test_utils" }
+tokio.workspace = true

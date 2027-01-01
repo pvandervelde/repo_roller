@@ -350,6 +350,11 @@ mod tests;
 #[path = "lib_span_tests.rs"]
 mod span_tests;
 
+// Tests that run the real workflow against a fake GitHub API (#383).
+#[cfg(test)]
+#[path = "github_host_tests.rs"]
+mod github_host_tests;
+
 // Property-based tests for `validate_fork_target_name_matches_source`
 // (CRITICAL finding remediation on top of task #282). See
 // fork_target_name_proptests.rs module docs for scope.
@@ -468,6 +473,7 @@ async fn load_creation_config(
             template_name_for_config,
             metadata_repository_name,
             designation,
+            None,
         )
         .await?;
 
@@ -1388,6 +1394,39 @@ pub async fn create_repository(
     )
     .instrument(top_level_span)
     .await
+}
+
+/// [`create_repository`] against the GitHub API at `github_api_base_url`, or
+/// against https://api.github.com when `None`.
+///
+/// `metadata_provider`, `auth_service`, `visibility_policy_provider` and
+/// `environment_detector` bring their own clients: build them for the same host.
+///
+/// # Errors
+///
+/// As [`create_repository`]; an invalid host gives `SystemError::Internal`.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_repository_with_api_base_url(
+    request: RepositoryCreationRequest,
+    metadata_provider: &dyn config_manager::MetadataRepositoryProvider,
+    auth_service: &dyn auth_handler::UserAuthenticationService,
+    metadata_repository_name: &str,
+    visibility_policy_provider: std::sync::Arc<dyn visibility::VisibilityPolicyProvider>,
+    environment_detector: std::sync::Arc<dyn visibility::GitHubEnvironmentDetector>,
+    event_context: event_publisher::EventNotificationContext,
+    github_api_base_url: Option<&str>,
+) -> RepoRollerResult<RepositoryCreationResult> {
+    let _ = (
+        request,
+        metadata_provider,
+        auth_service,
+        metadata_repository_name,
+        visibility_policy_provider,
+        environment_detector,
+        event_context,
+        github_api_base_url,
+    );
+    todo!() // STUB(#383)
 }
 
 /// Builds the top-level [`observability::SPAN_REPOSITORY_CREATION`] span,

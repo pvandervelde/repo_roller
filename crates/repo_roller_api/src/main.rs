@@ -23,6 +23,8 @@
 use std::env;
 
 mod errors;
+#[cfg(test)]
+mod github_host_tests;
 mod handlers;
 mod http_metrics;
 mod installation_token_cache;
@@ -383,7 +385,14 @@ impl AppState {
     /// Useful for GitHub Enterprise deployments and for pointing at a mock
     /// server in integration tests.
     pub fn with_github_api_base_url(mut self, url: impl Into<String>) -> Self {
-        self.github_api_base_url = Some(url.into());
+        let url = url.into();
+        self.auth_service = std::sync::Arc::new(
+            self.auth_service
+                .as_ref()
+                .clone()
+                .with_api_base_url(url.clone()),
+        );
+        self.github_api_base_url = Some(url);
         self
     }
 

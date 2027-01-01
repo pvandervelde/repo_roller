@@ -328,7 +328,9 @@ dependencies = [
  "async-trait",
  "github_client",
  "secrecy",
+ "test_utils",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -1542,6 +1544,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "test_utils",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3368,6 +3371,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "template_engine",
+ "test_utils",
  "thiserror 2.0.21",
  "tokio",
  "tower",
@@ -3431,6 +3435,7 @@ dependencies = [
  "std_prelude",
  "temp-dir",
  "template_engine",
+ "test_utils",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4228,7 +4233,9 @@ dependencies = [
  "anyhow",
  "chrono",
  "github_client",
+ "serde_json",
  "serial_test",
+ "test_utils",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -4239,12 +4246,17 @@ name = "test_utils"
 version = "0.9.3"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "chrono",
  "github_client",
+ "rustls",
+ "serde_json",
  "serial_test",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]

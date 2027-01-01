@@ -2984,17 +2984,11 @@ async fn test_create_github_repository_success_path_unaffected_by_new_error_mapp
 // task #282 acceptance criteria 1, 3, 5)
 // ============================================================================
 //
-// `create_repository_inner` always constructs its own, real-network-bound
-// `CreationClients` via `setup_github_clients` (installation-token auth ->
-// `github_client::create_token_client`, which has no test-only base-URL
-// override seam). This means the exact call site inside
-// `create_repository_inner` cannot be exercised with a mock/wiremock client
-// without either live GitHub credentials or a production-code change to add
-// a dependency-injection seam -- neither of which is available to this test
-// suite (see the Tester's report for this documented as a spec/architecture
-// gap).
+// `github_host_tests.rs` proves at the real call site in
+// `create_repository_inner`, for every `CreationMode`, that an existing target
+// is not changed.
 //
-// These tests instead reproduce, verbatim, the exact control-flow contract
+// The tests below reproduce, verbatim, the exact control-flow contract
 // the interface spec requires `create_repository_inner` to implement for
 // every `CreationMode` ("call the gate once, before the dispatch match;
 // only proceed to the mutating dispatch call if the gate returns `Ok(())`"),

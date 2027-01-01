@@ -141,7 +141,12 @@ pub(crate) async fn resolve_organization_configuration(
     template_name: &str,
     metadata_repository_name: &str,
     designation: Option<config_manager::TemplateDesignation>,
+    github_api_base_url: Option<&str>,
 ) -> RepoRollerResult<(config_manager::MergedConfiguration, Option<String>)> {
+    if github_api_base_url.is_some() {
+        todo!() // STUB(#383)
+    }
+
     use config_manager::{
         ConfigurationContext, GitHubMetadataProvider, MetadataProviderConfig,
         OrganizationSettingsManager,
