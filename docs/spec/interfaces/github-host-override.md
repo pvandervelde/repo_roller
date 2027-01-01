@@ -4,6 +4,10 @@ Lets a caller in code choose the GitHub API host, so that the real creation and 
 can run against a fake GitHub server in tests (#383). Layer: infrastructure clients and the entry
 points that construct them. It adds no trait and no error type.
 
+Terms are defined in the interface that owns them: `CreationMode`, designated templates and creation
+capabilities in [Fork and Mirror Operations](fork-mirror-operations.md), and `VisibilityPolicyProvider` and
+`GitHubEnvironmentDetector` in [Repository Visibility](repository-visibility.md).
+
 ## Rules
 
 - `None` means `https://api.github.com`. Every existing public function keeps its signature and passes
@@ -11,7 +15,9 @@ points that construct them. It adds no trait and no error type.
 - The host is a parameter or a builder call. No environment variable, configuration file, request field
   or command-line option may set it, because whoever sets it receives GitHub tokens.
 - A call chain uses one host: every client built for it gets the same value.
-- The value is a base URI such as `http://127.0.0.1:8080`. A path in it is kept (`EXT-0029`).
+- The value is a base URI with a scheme, such as `http://127.0.0.1:8080`. A path in it is kept. Without a
+  scheme it can still be a valid URI, so it isn't rejected, but every request fails before it is sent
+  (`EXT-0029`).
 - The value is never logged or recorded in a span without
   `github_client::span_attributes::sanitize_span_attribute_value`.
 
@@ -35,7 +41,7 @@ pub async fn create_app_client(app_id: u64, private_key: &str) -> Result<Octocra
 |---|---|
 | The private key isn't a valid RSA PEM | `Error::AuthError`, as today |
 | `base_url` isn't a valid URI | `Error::ApiError`, as in `create_octocrab_client` |
-| The client can't be built | `Error::AuthError`, as today |
+| The client can't be built | `Error::AuthError`, as today; no input is known to cause it |
 
 - The installation client that octocrab derives from this client, and its token request, use the same
   host (`EXT-0029`).
@@ -50,7 +56,16 @@ pub async fn create_app_client(app_id: u64, private_key: &str) -> Result<Octocra
 | Create | `POST /repos/{owner}/{repo}/labels` |
 | Update | `PATCH /repos/{owner}/{repo}/labels/{name}` |
 
-Its signature, bodies and handling of responses don't change.
+Its signature, bodies and handling of responses don't change. Both paths come from one private function,
+so that a child test module can check the second one:
+
+```rust
+/// `/repos/{owner}/{repo}/labels`, followed by `/{name}` when `name` is given.
+fn label_path(owner: &str, repo: &str, name: Option<&str>) -> String;
+```
+
+A test can't make `create_label` send the update: `_post` returns a 422 as `Ok` (`EXT-0032`), so the
+branch that sends it isn't reached. That is a defect of today's code and outside this change.
 
 ### `auth_handler`
 
@@ -139,6 +154,8 @@ impl AppState {
 ### `test_cleanup`
 
 ```rust
+pub struct RepositoryCleanup { /* client, test_org, api_base_url: Option<String> */ }
+
 impl RepositoryCleanup {
     pub fn new(client: GitHubClient, test_org: String) -> Self; // unchanged
 
@@ -152,11 +169,13 @@ impl RepositoryCleanup {
 }
 ```
 
-- It builds the App client itself and keeps the host, so the App client and the installation clients
-  can't point at different hosts. It fails if the key or the URI is invalid.
+- `with_app_credentials` builds the App client itself and keeps the host in `api_base_url`, so the App
+  client and the installation clients can't point at different hosts. It fails if the key or the URI is
+  invalid.
 - All three places that build an installation client use the kept host: the cleanup by filter,
   `cleanup_misnamed_repositories` and `delete_repository`.
-- `new` keeps `https://api.github.com` for its installation clients, whatever host its `client` uses.
+- `new` sets `api_base_url` to `None`, so its installation clients use `https://api.github.com`, whatever
+  host its `client` uses. A test may only read the field: a cleanup would send requests to GitHub.
   The binaries keep using `new`.
 - A deletion answered with a status other than 2xx is an error (`EXT-0032`), so the repository isn't in
   the returned list, and the run continues with the next repository.
@@ -165,8 +184,12 @@ impl RepositoryCleanup {
 
 - After the `create_label` change, no production code passes an absolute URL to octocrab, so each request
   goes to the client's host. Listings are paged by page number, not by the links in the response.
-- A client for an installation token sends `Authorization` only to its own host and the upload host
-  (`EXT-0030`).
+- We build every client for an installation token as a personal token client (`create_token_client`,
+  `create_octocrab_client`, `create_github_client`). Such a client sends `Authorization` only to its own
+  host and to the upload host, `uploads.github.com` (`EXT-0030`).
+- The App client is the risk. Given an absolute `https://api.github.com` URL, it sends the App's JWT there,
+  whatever its base URI is (`EXT-0030`). The same is true for a client that octocrab derives with
+  `installation_and_token`. So never pass an absolute URL to either.
 - octocrab follows redirects. It drops `Authorization` on the redirect to another host, but sends it
   again if that host then redirects to itself (`EXT-0031`). This is so today with `api.github.com`, and
   the override doesn't change it: the chosen host has to be trusted.
@@ -185,12 +208,38 @@ Git URLs don't change. Clone and push always use `https://github.com`.
 Therefore these stay uncovered: the push, both mirror clones, the settings and the review pull request
 that follow them, and the download of template files, which is a Git clone before the creation request.
 
-A test of `Standard` or `Mirror` must let the fake refuse the creation request. If it succeeds, the
-workflow contacts the real `github.com`. Use a 4xx status such as 403: octocrab repeats the request up to
-three times on a 5xx (`EXT-0033`). `Standard` needs the `Empty` content strategy, and `Mirror` without
-history needs to have no designated template.
-
 Notification webhooks go to the URLs in the configuration, not to this host.
+
+## Test Rules
+
+No test may send a request to the real GitHub, not even a test that fails.
+
+- **No fake accepts `POST /orgs/{org}/repos`** in a test that runs a creation workflow or one of its
+  dispatch functions. This includes the tests with an existing target. After a successful answer the
+  workflow clones from or pushes to the real `github.com`. Answer 403, which gives
+  `RepoRollerError::GitHub(GitHubError::NetworkError { .. })`; octocrab repeats the request after a 5xx
+  (`EXT-0033`). Tests of `GitHubClient::create_org_repository` alone may accept it, because nothing follows.
+- **No content from a template:** `Standard` uses the `Empty` content strategy, and for both mirrors
+  `GET /search/repositories` finds no designated template. Otherwise a Git clone from `github.com` comes
+  before the creation request. This also applies to the tests with an existing target, which would reach
+  that clone if the existence check moved.
+- **The default host is only inspected**, never used: read the kept host and send nothing.
+- **Tests of an invalid host** have no fake server. Those that could go on to send a request run in a Tokio
+  runtime without I/O, `Builder::new_current_thread().build()`, where no request can be sent (`EXT-0034`).
+  Use a value such as `not a url`; `localhost` is a valid URI.
+- **Mutation tests run without an external network**, only loopback. A mutant can drop the host, and then
+  the test's requests, with its test credentials, would go to `https://api.github.com`. A mistake in a later
+  change can do the same, and the fake server can't prevent it. The tests need loopback only, so run them
+  that way too after changing how a client is built.
+- **The RSA key** is the test key already in `crates/github_client/src/lib_tests.rs`, or one generated while
+  the test runs. Never commit a new private key.
+
+The mutation score for `test_cleanup` counts all of `crates/test_cleanup/src/lib.rs`, including the code
+that this change doesn't touch.
+
+These notes call the missing override a known gap and have to be updated: the module documentation of
+`observability.rs` and `lib_span_tests.rs`, and the comments in `lib_tests.rs`, all in `repo_roller_core`.
+What they say about Git URLs stays true.
 
 ## Fake Server Endpoints
 
@@ -224,7 +273,7 @@ allowed_source_owners = { value = ["upstream-org"], override_allowed = true }
 
 - The token request is a `POST`. A check that nothing was changed has to leave it out.
 - If the configuration can't be read, core falls back to defaults and continues. A `Standard` test must
-  check that the fake received the configuration requests; success alone doesn't prove it.
+  check that the fake received the request for `defaults.toml`; the result alone doesn't prove it.
 - The cleanup lists `GET /orgs/{org}/repos?per_page=100&page={n}` until a page is empty. The fake has to
   answer the page after the last one with `[]`. It requests a new token for each deletion.
 
@@ -248,4 +297,5 @@ test lives in the crate. The test serves `routes::create_router` on `127.0.0.1` 
   The organization membership check doesn't apply to this route. The rate limiter needs the JWT's
   principal only.
 - `AppState::new` has an empty token cache, and `with_mock_installation_token` isn't used, so the real
-  `GitHubAuthService` requests the token from the fake. It needs a valid RSA key made for tests.
+  `GitHubAuthService` requests the token from the fake. It needs a valid RSA key, see
+  [Test Rules](#test-rules).

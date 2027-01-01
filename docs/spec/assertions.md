@@ -553,15 +553,17 @@ See [GitHub Host Override](interfaces/github-host-override.md).
 
 - **Given**: A fake GitHub server, and every client of the creation workflow built for its URL
 - **When**: A fork is created with `create_repository_with_api_base_url` and the real `GitHubAuthService`
-- **Then**: The creation succeeds without network access or GitHub credentials
+- **Then**: The creation succeeds without access to an external network and without GitHub credentials, using a test key
 - **And**: The fake server received the token, configuration, existence check, fork and label requests
 
 **Assertion GHO-002: The Default Host Is Unchanged**
 
 - **Given**: No host override
-- **When**: A GitHub App client, a token client, an authentication service or an `AppState` is created
-- **Then**: Its requests go to `https://api.github.com`
-- **And**: The API and the CLI need no new setting
+- **When**: A `GitHubAuthService` or an `AppState` is created with `new`
+- **Then**: The `Debug` output of the service, and of the `auth_service` in the state, shows `api_base_url: None`
+- **And**: `AppState::github_api_base_url` is `None`
+- **And**: No request is sent to check this
+- **Checked by review**: `create_app_client`, `create_token_client` and `create_repository` have nothing to inspect, because octocrab doesn't expose its base URI. The review confirms that `create_app_client` and `create_repository` pass `None`, that `None` never leads to a `base_uri` call, that `create_token_client` is unchanged, and that the API and the CLI need no new setting
 
 **Assertion GHO-003: The Host Cannot Be Set From Outside the Code**
 
@@ -574,21 +576,25 @@ See [GitHub Host Override](interfaces/github-host-override.md).
 
 - **Given**: The target repository exists, and the request is otherwise valid
 - **When**: `create_repository_with_api_base_url` runs in `Standard`, `Fork`, `Mirror` with history or `Mirror` without history mode
-- **Then**: The result is `RepositoryError::AlreadyExists`
+- **Then**: The result is `RepoRollerError::Repository(RepositoryError::AlreadyExists { org, name })` with the requested organization and name
 - **And**: Apart from the request for the installation token, the fake server received only `GET` requests
+- **And**: The fake server would have refused `POST /orgs/{org}/repos` with a 403, and the request needs no template content, so that a failing test can't reach `github.com`
 
 **Assertion GHO-005: Creation Follows the Existence Check**
 
 - **Given**: The target repository doesn't exist
+- **And**: `Standard` uses the `Empty` content strategy, and no template is designated for the mirrors
+- **And**: The fake server answers `POST /orgs/{org}/repos` with a 403, because the steps after it need a Git server
 - **When**: `create_repository_with_api_base_url` runs in each of the four modes
-- **Then**: The fake server received the creation request after the existence check
-- **And**: `Fork` completes; in the other modes the fake server refuses the creation request, because the steps after it need a Git server
+- **Then**: The fake server received exactly one creation request, after the existence check
+- **And**: The fake server received the request for `global/defaults.toml` before both
+- **And**: `Fork` completes; the other modes fail with `RepoRollerError::GitHub(GitHubError::NetworkError { .. })`
 
 **Assertion GHO-006: Cleanup Uses One Host**
 
-- **Given**: A `RepositoryCleanup` created with `with_app_credentials` and a host
-- **When**: A cleanup runs
-- **Then**: The installation token, listing and deletion requests all go to that host
+- **Given**: A `RepositoryCleanup` created with `with_app_credentials` and the URL of a fake server
+- **When**: A cleanup by filter, `cleanup_misnamed_repositories` or `delete_repository` runs, each in its own test
+- **Then**: The fake server received the installation token and deletion requests of each, and the listing requests of the first two
 
 **Assertion GHO-007: Cleanup Deletes Only Selected Repositories**
 
@@ -601,6 +607,52 @@ See [GitHub Host Override](interfaces/github-host-override.md).
 - **Given**: Two selected repositories, and a server that refuses to delete the first
 - **When**: A cleanup runs
 - **Then**: The result names only the second repository
+
+**Assertion GHO-009: A Cleanup From a Client Keeps the Default Host**
+
+- **Given**: A `GitHubClient` with any host
+- **When**: `RepositoryCleanup::new` is called with it
+- **Then**: The private field `api_base_url` is `None`, read by the child test module
+- **And**: No request is sent to check this
+
+**Assertion GHO-010: Debug Output Protects the Key and the Host**
+
+- **Given**: A `GitHubAuthService` with a private key, and a host set with `with_api_base_url`
+- **When**: It is formatted with `{:?}`
+- **Then**: The output contains `<REDACTED>` and no part of the key
+- **And**: It shows a host such as `http://127.0.0.1:8080` unchanged, and `[REDACTED]` instead of a host that contains a string shaped like a GitHub token
+- **And**: The span of `create_app_client_with_base_url` records the host in the same way, and never the key
+
+**Assertion GHO-011: Invalid Input Is Rejected Before Any Request**
+
+Each test uses one invalid value, with all others valid, and runs without a fake server as described in [Test Rules](interfaces/github-host-override.md#test-rules).
+
+| Call | Invalid value | Result |
+|---|---|---|
+| `create_app_client_with_base_url` | Private key | `github_client::Error::AuthError` |
+| `create_app_client_with_base_url` | Host | `github_client::Error::ApiError` |
+| `GitHubAuthService::with_api_base_url` | Host | The call succeeds; `get_installation_token_for_org` returns `AuthError::InvalidCredentials` |
+| `create_repository_with_api_base_url`, with an authentication service that returns a fixed token | Host | `RepoRollerError::System(SystemError::Internal { .. })` |
+| `resolve_organization_configuration` | Host | `RepoRollerError::System(SystemError::Internal { .. })` |
+| `RepositoryCleanup::with_app_credentials` | Private key | An error |
+| `RepositoryCleanup::with_app_credentials` | Host | An error |
+
+**Assertion GHO-012: The API Passes Its Host On**
+
+- **Given**: An `AppState` with `with_github_api_base_url` set to the URL of a fake server, and no injected installation token
+- **When**: A fork is requested with `POST /api/v1/repositories`
+- **Then**: The answer is 201
+- **And**: The fake server received the token, configuration, existence check and fork requests
+
+The test behind `scripts/demo/create-repository.sh` covers this.
+
+**Assertion GHO-013: Label Requests Use the Client's Host**
+
+- **Given**: A `GitHubClient` for the URL of a fake server
+- **When**: `create_label` is called
+- **Then**: The fake server received `POST /repos/{owner}/{repo}/labels`
+- **And**: The path of the update, `label_path(owner, repo, Some(name))`, is `/repos/{owner}/{repo}/labels/{name}`, without a host
+- **Checked by review**: The update sends its `PATCH` to that path; no answer of a server makes `create_label` send it today
 
 ## Behavioral Invariants
 

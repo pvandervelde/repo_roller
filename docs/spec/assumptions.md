@@ -342,9 +342,9 @@ GitHub's page for this endpoint says nothing about it either way; the only basis
 ```yaml
 id: EXT-0029
 module: github_client
-claim: "octocrab sends a request with a relative path to the host of `base_uri`, keeping a path in `base_uri`, and a request with an absolute URL to the host in that URL; without `base_uri` the host is https://api.github.com. A client from `installation_and_token` shares the App client's transport and requests its token with a relative path, so both use the same host. `base_uri` returns an error for a value that isn't a valid URI"
+claim: "octocrab sends a request with a relative path to the host of `base_uri`, keeping a path in `base_uri`, and a request with an absolute URL to the host in that URL; without `base_uri` the host is https://api.github.com. A client from `installation_and_token` shares the App client's transport and requests its token with a relative path, so both use the same host. `base_uri` returns an error for a value that isn't a valid URI, such as `not a url` or an empty string, but accepts one without a scheme, such as `127.0.0.1:9`; a request with such a client fails before it is sent"
 status: verified
-source: octocrab 0.54.9 crate source, src/service/middleware/base_uri.rs, src/lib.rs (OctocrabBuilder::base_uri, prepare_config, InstallationRequestBuilder::build, request_installation_auth_token); relative path, absolute URL and invalid value also run against wiremock
+source: octocrab 0.54.9 crate source, src/service/middleware/base_uri.rs, src/lib.rs (OctocrabBuilder::base_uri, prepare_config, InstallationRequestBuilder::build, request_installation_auth_token); relative path, absolute URL and invalid value also run against wiremock; values without a scheme also run
 version: "octocrab 0.54.9"
 checked: 2027-01-01
 ```
@@ -361,7 +361,7 @@ version: "octocrab 0.54.9"
 checked: 2027-01-01
 ```
 
-A test that passes an absolute `https://api.github.com` URL to an App client with another base URI would send the App's JWT to GitHub.
+Our clients for an installation token are personal token clients, so they belong to the first sentence. An absolute `https://api.github.com` URL given to an App client with another base URI would send the App's JWT to GitHub.
 
 ### EXT-0031: Authorization after a redirect
 
@@ -389,7 +389,7 @@ version: "octocrab 0.54.9"
 checked: 2027-01-01
 ```
 
-`create_label` uses `_post` and `_patch`, so it reports success when GitHub refuses a label. That is existing behaviour, which the host override doesn't change.
+`create_label` uses `_post` and `_patch`, so it reports success when GitHub refuses a label, and never updates a label that already exists. That is existing behaviour, which the host override doesn't change.
 
 ### EXT-0033: octocrab repeats failed requests
 
@@ -404,3 +404,17 @@ checked: 2027-01-01
 ```
 
 A test that counts requests has to refuse them with a status such as 403.
+
+### EXT-0034: octocrab in a Tokio runtime without I/O
+
+```yaml
+id: EXT-0034
+module: github_client
+claim: "In a Tokio runtime built without `enable_io` and `enable_time`, an octocrab client can be built, but a request panics when its connection is made. A TCP connection may be opened first, but no HTTP request is sent"
+status: verified
+source: tokio 1.54.1 panics in src/net/tcp/stream.rs and hyper-util 0.1.21 in src/client/legacy/connect/http.rs; run with octocrab 0.54.9 against a local listener, by IP address (connected, then panicked) and by host name (panicked before connecting)
+version: "octocrab 0.54.9 with tokio 1.54.1 and hyper-util 0.1.21"
+checked: 2027-01-01
+```
+
+The tests of an invalid host rely on it, so that they can't contact GitHub when they fail.
