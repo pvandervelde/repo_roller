@@ -7,7 +7,9 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use github_client::GitHubClient;
+use octocrab::Octocrab;
 use std::env;
+use std::sync::Arc;
 use tracing::{debug, error, info, warn};
 
 /// Configuration for cleanup operations loaded from environment variables.
@@ -221,6 +223,21 @@ impl RepositoryCleanup {
         })
     }
 
+    /// Client for the installation of `test_org`, on the host of this cleanup.
+    ///
+    /// `purpose` completes the error context, e.g. "cleanup" or "deletion".
+    async fn installation_client(&self, purpose: &str) -> Result<Arc<Octocrab>> {
+        // Get installation token for the organization
+        let installation_token = self
+            .client
+            .get_installation_token_for_org(&self.test_org)
+            .await
+            .with_context(|| format!("Failed to get installation token for {purpose}"))?;
+
+        github_client::create_octocrab_client(&installation_token, self.api_base_url.as_deref())
+            .with_context(|| format!("Failed to create installation token client for {purpose}"))
+    }
+
     /// Check if a repository name matches test repository naming patterns.
     ///
     /// Returns true if the name starts with "test-repo-roller-" or "e2e-repo-roller-".
@@ -311,19 +328,7 @@ impl RepositoryCleanup {
         let mut deleted_repos = Vec::new();
         let cutoff_time = Utc::now() - chrono::Duration::hours(max_age_hours as i64);
 
-        // Get installation token for the organization
-        let installation_token = self
-            .client
-            .get_installation_token_for_org(&self.test_org)
-            .await
-            .context("Failed to get installation token for cleanup")?;
-
-        // Create client with installation token
-        let installation_client = github_client::create_octocrab_client(
-            &installation_token,
-            self.api_base_url.as_deref(),
-        )
-        .context("Failed to create installation token client for cleanup")?;
+        let installation_client = self.installation_client("cleanup").await?;
 
         // List repositories in the organization with pagination
         let mut page = 1u32;
@@ -467,19 +472,7 @@ impl RepositoryCleanup {
         let mut deleted_repos = Vec::new();
         let now = Utc::now();
 
-        // Get installation token for the organization
-        let installation_token = self
-            .client
-            .get_installation_token_for_org(&self.test_org)
-            .await
-            .context("Failed to get installation token for cleanup")?;
-
-        // Create client with installation token
-        let installation_client = github_client::create_octocrab_client(
-            &installation_token,
-            self.api_base_url.as_deref(),
-        )
-        .context("Failed to create installation token client for cleanup")?;
+        let installation_client = self.installation_client("cleanup").await?;
 
         // List repositories in the organization with pagination
         let mut page = 1u32;
@@ -571,19 +564,7 @@ impl RepositoryCleanup {
             "Deleting repository"
         );
 
-        // Get installation token for the organization
-        let installation_token = self
-            .client
-            .get_installation_token_for_org(&self.test_org)
-            .await
-            .context("Failed to get installation token for deletion")?;
-
-        // Create client with installation token
-        let installation_client = github_client::create_octocrab_client(
-            &installation_token,
-            self.api_base_url.as_deref(),
-        )
-        .context("Failed to create installation token client for deletion")?;
+        let installation_client = self.installation_client("deletion").await?;
 
         // Delete the repository
         match installation_client

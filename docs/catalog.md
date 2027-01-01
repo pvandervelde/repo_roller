@@ -18,7 +18,7 @@ Add to this whenever a reusable component becomes "the standard way".
 - **`crates/github_client/`** — GitHub API integration via octocrab
   Use when: Need to interact with GitHub API (create repos, fetch content, manage labels)
   Key exports: `GitHubClient`, `create_app_client()` and `create_app_client_with_base_url()` (App client for a chosen API host), `GitHubError`
-  Notes: Implements GitHub-specific operations, handles authentication
+  Notes: Implements GitHub-specific operations, handles authentication. Private `label_path(owner, repo, name)` builds the relative label paths, so the client's host applies
 
 - **`crates/config_manager/`** — Configuration loading and management
   Use when: Loading organization/team/template configuration from .reporoller/ repos
@@ -66,7 +66,7 @@ Add to this whenever a reusable component becomes "the standard way".
 
 - **`crates/test_cleanup/`** — Test repository cleanup utilities
   Use when: Cleaning up test repositories after test runs
-  Key exports: Cleanup functions for test repositories; `CleanupFilter` and `should_delete` (pure selection rule for which repositories a cleanup deletes); `RepositoryCleanup::cleanup_named_repository` (delete one test repository by exact name); `RepositoryCleanup::with_app_credentials` (cleanup against a chosen API host)
+  Key exports: Cleanup functions for test repositories; `CleanupFilter` and `should_delete` (pure selection rule for which repositories a cleanup deletes); `RepositoryCleanup::cleanup_named_repository` (delete one test repository by exact name); `RepositoryCleanup::with_app_credentials` (cleanup against a chosen API host); private `installation_client(purpose)` (installation token and client on the cleanup's host; use it for any new cleanup call)
   Notes: See also `tests/cleanup-repos.ps1`
 
 ## Common Building Blocks

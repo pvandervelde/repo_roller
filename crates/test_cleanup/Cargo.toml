@@ -21,6 +21,7 @@ path = "src/bin/cleanup_pr.rs"
 [dependencies]
 anyhow = { workspace = true }
 chrono = { workspace = true }
+octocrab = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

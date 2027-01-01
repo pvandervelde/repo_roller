@@ -4233,6 +4233,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "github_client",
+ "octocrab",
  "serde_json",
  "serial_test",
  "test_utils",

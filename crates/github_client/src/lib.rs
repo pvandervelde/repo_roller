@@ -4191,6 +4191,7 @@ pub async fn create_app_client_with_base_url(
     info!(
         app_id = app_id,
         key_length = private_key.len(),
+        key_starts_with = private_key.get(..27).unwrap_or(""), // "-----BEGIN RSA PRIVATE KEY"
         "Creating GitHub App client with provided credentials"
     );
 
