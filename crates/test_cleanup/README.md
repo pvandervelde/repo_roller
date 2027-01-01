@@ -11,6 +11,7 @@ This crate provides utilities for cleaning up test repositories created during R
 - **Two cleanup strategies**:
   - Age-based cleanup (orphaned repositories older than X hours)
   - PR-based cleanup (all repositories from a specific pull request)
+- **Deletion by exact name** (programmatic only): removes one named test repository
 - **Pattern matching**: Recognizes both `test-repo-roller-*` and `e2e-repo-roller-*` patterns
 - **Best-effort deletion**: Logs errors but continues cleanup even if some repos fail
 - **GitHub App authentication**: Uses GitHub App for secure, scoped access
@@ -81,6 +82,28 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 ```
+
+## Choosing Which Repositories Are Deleted
+
+`should_delete(repo_name, created_at, now, filter)` decides, without calling GitHub, whether a run with a `CleanupFilter` deletes a repository. Every variant requires the name to start with `test-repo-roller-` or `e2e-repo-roller-`.
+
+| Variant | Also requires |
+| --- | --- |
+| `CleanupFilter::OlderThan { max_age_hours }` | `created_at` is strictly earlier than `now` minus `max_age_hours`. `0` means no age filter. A missing creation time counts as the Unix epoch. |
+| `CleanupFilter::PullRequest(n)` | The name contains `-pr{n}-`. Age is ignored. |
+| `CleanupFilter::Named(name)` | The name is exactly `name`. Age is ignored. An empty or general value such as `test-repo-roller-` selects no other repository. |
+
+### Deleting one repository by name
+
+`RepositoryCleanup::cleanup_named_repository` deletes only the test repository with exactly the given name:
+
+```rust
+let deleted = cleanup
+    .cleanup_named_repository("test-repo-roller-local-example")
+    .await?;
+```
+
+It still lists the organization to find the repository, and returns the names it deleted. The result is empty if the listing did not contain the repository or the deletion failed. A repository that was just created may not be listed yet (assumed behaviour, EXT-0028 in [assumptions.md](../../docs/spec/assumptions.md)), so retry if you need it gone.
 
 ## GitHub Actions Integration
 
