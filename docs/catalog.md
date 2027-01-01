@@ -9,7 +9,7 @@ Add to this whenever a reusable component becomes "the standard way".
 ### Business Logic (Core)
 
 - **`crates/repo_roller_core/`** — Core business logic and domain types
-  Use when: Implementing repository creation orchestration, domain rules
+  Use when: Implementing repository creation orchestration, domain rules; `create_repository_with_api_base_url` runs it against a chosen GitHub API host
   Key exports: `CreateRepositoryRequest`, `Repository`, `VisibilityResolver`, error types
   Notes: Never imports external SDKs (octocrab, handlebars). Only port trait definitions.
 
@@ -17,7 +17,7 @@ Add to this whenever a reusable component becomes "the standard way".
 
 - **`crates/github_client/`** — GitHub API integration via octocrab
   Use when: Need to interact with GitHub API (create repos, fetch content, manage labels)
-  Key exports: `GitHubClient`, `create_app_client()`, `GitHubError`
+  Key exports: `GitHubClient`, `create_app_client()` and `create_app_client_with_base_url()` (App client for a chosen API host), `GitHubError`
   Notes: Implements GitHub-specific operations, handles authentication
 
 - **`crates/config_manager/`** — Configuration loading and management
@@ -32,7 +32,7 @@ Add to this whenever a reusable component becomes "the standard way".
 
 - **`crates/auth_handler/`** — Authentication and authorization
   Use when: GitHub App authentication, token management
-  Key exports: `GitHubAuthService`, `UserAuthenticationService`
+  Key exports: `GitHubAuthService` (`with_api_base_url` chooses the API host, from code only), `UserAuthenticationService`
   Notes: Handles JWT generation, installation token retrieval
 
 ### User Interfaces
@@ -51,7 +51,7 @@ Add to this whenever a reusable component becomes "the standard way".
 
 - **`crates/test_utils/`** — Shared test utilities and mocks
   Use when: Writing tests that need mock implementations or test fixtures
-  Key exports: Mock implementations of port traits, test builders
+  Key exports: Mock implementations of port traits, test builders; `fake_github` (fake GitHub API on 127.0.0.1) and `capture` (records spans and events)
   Notes: Reusable across all test types
 
 - **`crates/integration_tests/`** — Integration tests with real GitHub API
@@ -66,7 +66,7 @@ Add to this whenever a reusable component becomes "the standard way".
 
 - **`crates/test_cleanup/`** — Test repository cleanup utilities
   Use when: Cleaning up test repositories after test runs
-  Key exports: Cleanup functions for test repositories; `CleanupFilter` and `should_delete` (pure selection rule for which repositories a cleanup deletes); `RepositoryCleanup::cleanup_named_repository` (delete one test repository by exact name)
+  Key exports: Cleanup functions for test repositories; `CleanupFilter` and `should_delete` (pure selection rule for which repositories a cleanup deletes); `RepositoryCleanup::cleanup_named_repository` (delete one test repository by exact name); `RepositoryCleanup::with_app_credentials` (cleanup against a chosen API host)
   Notes: See also `tests/cleanup-repos.ps1`
 
 ## Common Building Blocks

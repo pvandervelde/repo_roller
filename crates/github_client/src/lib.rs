@@ -4170,14 +4170,31 @@ pub async fn authenticate_with_access_token(
 /// ```
 #[instrument(skip(private_key))]
 pub async fn create_app_client(app_id: u64, private_key: &str) -> Result<Octocrab, Error> {
+    create_app_client_with_base_url(app_id, private_key, None).await
+}
+
+/// GitHub App (JWT) client for `base_url`, or for https://api.github.com when `None`.
+///
+/// The installation client that octocrab derives from this client, and its
+/// token request, use the same host.
+///
+/// # Errors
+///
+/// [`Error::AuthError`] if the private key isn't a valid RSA PEM or the client
+/// can't be built, and [`Error::ApiError`] if `base_url` isn't a valid URI.
+#[instrument(skip(private_key), fields(base_url = ?base_url.map(span_attributes::sanitize_span_attribute_value)))]
+pub async fn create_app_client_with_base_url(
+    app_id: u64,
+    private_key: &str,
+    base_url: Option<&str>,
+) -> Result<Octocrab, Error> {
     info!(
         app_id = app_id,
         key_length = private_key.len(),
-        key_starts_with = private_key.get(..27).unwrap_or(""), // "-----BEGIN RSA PRIVATE KEY"
         "Creating GitHub App client with provided credentials"
     );
 
-    let octocrab = Octocrab::builder()
+    let mut builder = Octocrab::builder()
         .app_from_rsa_pem(app_id.into(), private_key.as_bytes())
         .map_err(|e| {
             error!(
@@ -4188,41 +4205,33 @@ pub async fn create_app_client(app_id: u64, private_key: &str) -> Result<Octocra
             Error::AuthError(
                 format!("Failed to translate the private key. Error was: {e}").to_string(),
             )
-        })?
-        .build()
-        .map_err(|e| {
-            error!(
-                app_id = app_id,
-                error = ?e,
-                "Failed to build Octocrab client with GitHub App credentials"
-            );
-            Error::AuthError("Failed to get a personal token for the app install.".to_string())
         })?;
+    if let Some(url) = base_url {
+        builder = builder.base_uri(url).map_err(|_| Error::ApiError())?;
+    }
+    let octocrab = builder.build().map_err(|e| {
+        error!(
+            app_id = app_id,
+            error = ?e,
+            "Failed to build Octocrab client with GitHub App credentials"
+        );
+        Error::AuthError("Failed to get a personal token for the app install.".to_string())
+    })?;
 
     info!(app_id = app_id, "Successfully created GitHub App client");
 
     Ok(octocrab)
 }
 
-/// GitHub App (JWT) client for `base_url`, or for https://api.github.com when `None`.
-///
-/// # Errors
-///
-/// [`Error::AuthError`] if the private key isn't a valid RSA PEM or the client
-/// can't be built, and [`Error::ApiError`] if `base_url` isn't a valid URI.
-pub async fn create_app_client_with_base_url(
-    app_id: u64,
-    private_key: &str,
-    base_url: Option<&str>,
-) -> Result<Octocrab, Error> {
-    let _ = (app_id, private_key, base_url);
-    todo!() // STUB(#383)
-}
-
 /// `/repos/{owner}/{repo}/labels`, followed by `/{name}` when `name` is given.
+///
+/// Relative, so that the host of the client applies.
 fn label_path(owner: &str, repo: &str, name: Option<&str>) -> String {
-    let _ = (owner, repo, name);
-    todo!() // STUB(#383)
+    let labels = format!("/repos/{owner}/{repo}/labels");
+    match name {
+        Some(name) => format!("{labels}/{name}"),
+        None => labels,
+    }
 }
 
 /// Creates an Octocrab client authenticated with a personal access token.

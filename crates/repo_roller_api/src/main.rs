@@ -380,10 +380,14 @@ impl AppState {
         self
     }
 
-    /// Override the GitHub API base URL.
+    /// Override the GitHub API base URL, including the host of the installation
+    /// token requests: `auth_service` is replaced with a copy that uses `url`.
     ///
     /// Useful for GitHub Enterprise deployments and for pointing at a mock
-    /// server in integration tests.
+    /// server in tests.
+    ///
+    /// Call this before the state serves a request, and not on a clone of a
+    /// state that has: clones share one installation token cache.
     pub fn with_github_api_base_url(mut self, url: impl Into<String>) -> Self {
         let url = url.into();
         self.auth_service = std::sync::Arc::new(

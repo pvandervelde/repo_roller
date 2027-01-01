@@ -44,31 +44,14 @@
 //! make here -- see `github_client::span_attributes`'s module docs for why
 //! that crate is the canonical home).
 //!
-//! ## Known spec gaps / testability finding (flagged for the architect / Tech Lead)
+//! ## Testability
 //!
-//! `configuration::resolve_organization_configuration` (called from
-//! `load_creation_config`, which backs [`SPAN_CONFIGURATION_RESOLUTION`])
-//! constructs its own `GitHubClient` directly from the raw installation
-//! token via `github_client::create_token_client`, with **no way to
-//! override the GitHub API base URL**. This means `create_repository`
-//! cannot be driven past the authentication phase in a pure unit test
-//! without hitting the real `api.github.com` -- there is currently no
-//! wiremock-based path to a deterministic, network-free test of the
-//! `configuration_resolution` -> `template_processing` ->
-//! `github_repository_creation` span chain at this crate's unit-test tier.
-//! (The existing `crates/integration_tests` crate exercises the full chain,
-//! but against the *real* GitHub API with real App credentials -- true E2E,
-//! not suitable for a deterministic RED/GREEN unit-test loop.) This gap
-//! predates Task #2 and is not something a Tester should fix by adding
-//! production-code plumbing; flagged here so the Coder/architect can decide
-//! whether to thread a base-URL override through
-//! `resolve_organization_configuration` (mirroring
-//! `repo_roller_api::AppState::github_api_base_url`) for future
-//! testability. Until then, `lib_span_tests.rs` in this crate covers only
-//! the [`SPAN_AUTHENTICATION`] boundary (the one phase transition reachable
-//! without real network access); the QA Engineer's audit phase should rely
-//! on `crates/integration_tests` (gated, credentialed) for confidence on the
-//! deeper phase spans.
+//! [`crate::create_repository_with_api_base_url`] takes the GitHub API host, so
+//! `github_host_tests.rs` runs the orchestration past authentication against a
+//! fake GitHub API, without network access. `lib_span_tests.rs` covers only the
+//! [`SPAN_AUTHENTICATION`] boundary. Git clone and push URLs always point at
+//! `https://github.com`, so no unit test covers a phase that needs a Git server;
+//! `crates/integration_tests` (gated, credentialed) does.
 
 /// Canonical span name for the top-level `create_repository` orchestration.
 ///

@@ -182,7 +182,6 @@ pub struct RepositoryCleanup {
     client: GitHubClient,
     test_org: String,
     /// Host of the installation clients; `None` is https://api.github.com.
-    #[allow(dead_code)] // STUB(#383)
     api_base_url: Option<String>,
 }
 
@@ -213,8 +212,13 @@ impl RepositoryCleanup {
         test_org: String,
         base_url: Option<&str>,
     ) -> Result<Self> {
-        let _ = (app_id, private_key, test_org, base_url);
-        todo!() // STUB(#383)
+        let app_client =
+            github_client::create_app_client_with_base_url(app_id, private_key, base_url).await?;
+        Ok(Self {
+            client: GitHubClient::new(app_client),
+            test_org,
+            api_base_url: base_url.map(str::to_string),
+        })
     }
 
     /// Check if a repository name matches test repository naming patterns.
@@ -315,8 +319,11 @@ impl RepositoryCleanup {
             .context("Failed to get installation token for cleanup")?;
 
         // Create client with installation token
-        let installation_client = github_client::create_token_client(&installation_token)
-            .context("Failed to create installation token client for cleanup")?;
+        let installation_client = github_client::create_octocrab_client(
+            &installation_token,
+            self.api_base_url.as_deref(),
+        )
+        .context("Failed to create installation token client for cleanup")?;
 
         // List repositories in the organization with pagination
         let mut page = 1u32;
@@ -468,8 +475,11 @@ impl RepositoryCleanup {
             .context("Failed to get installation token for cleanup")?;
 
         // Create client with installation token
-        let installation_client = github_client::create_token_client(&installation_token)
-            .context("Failed to create installation token client for cleanup")?;
+        let installation_client = github_client::create_octocrab_client(
+            &installation_token,
+            self.api_base_url.as_deref(),
+        )
+        .context("Failed to create installation token client for cleanup")?;
 
         // List repositories in the organization with pagination
         let mut page = 1u32;
@@ -569,8 +579,11 @@ impl RepositoryCleanup {
             .context("Failed to get installation token for deletion")?;
 
         // Create client with installation token
-        let installation_client = github_client::create_token_client(&installation_token)
-            .context("Failed to create installation token client for deletion")?;
+        let installation_client = github_client::create_octocrab_client(
+            &installation_token,
+            self.api_base_url.as_deref(),
+        )
+        .context("Failed to create installation token client for deletion")?;
 
         // Delete the repository
         match installation_client
