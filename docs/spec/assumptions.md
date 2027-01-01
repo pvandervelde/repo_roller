@@ -342,9 +342,9 @@ GitHub's page for this endpoint says nothing about it either way; the only basis
 ```yaml
 id: EXT-0029
 module: github_client
-claim: "octocrab sends a request with a relative path to the host of `base_uri`, keeping a path in `base_uri`, and a request with an absolute URL to the host in that URL; without `base_uri` the host is https://api.github.com. A client from `installation_and_token` shares the App client's transport and requests its token with a relative path, so both use the same host. `base_uri` returns an error for a value that isn't a valid URI, such as `not a url` or an empty string, but accepts one without a scheme, such as `127.0.0.1:9`; a request with such a client fails before it is sent"
+claim: "octocrab sends a request with a relative path to the host of `base_uri`, putting a path in `base_uri` before it unless it already starts with that path, and a request with an absolute URL to the host in that URL; without `base_uri` the host is https://api.github.com. A client from `installation_and_token` shares the App client's transport and requests its token with a relative path, so both use the same host. `base_uri` returns an error for a value that isn't a valid URI, such as `not a url` or an empty string, but accepts one without a scheme and path, such as `127.0.0.1:9`. A request with such a client returns an error and isn't sent: octocrab panics in its own background task, not in the caller's"
 status: verified
-source: octocrab 0.54.9 crate source, src/service/middleware/base_uri.rs, src/lib.rs (OctocrabBuilder::base_uri, prepare_config, InstallationRequestBuilder::build, request_installation_auth_token); relative path, absolute URL and invalid value also run against wiremock; values without a scheme also run
+source: octocrab 0.54.9 crate source, src/service/middleware/base_uri.rs, src/lib.rs (OctocrabBuilder::base_uri, prepare_config, InstallationRequestBuilder::build, request_installation_auth_token); relative path, absolute URL and invalid value also run against wiremock; values without a scheme and a base path also run
 version: "octocrab 0.54.9"
 checked: 2027-01-01
 ```
@@ -418,3 +418,17 @@ checked: 2027-01-01
 ```
 
 The tests of an invalid host rely on it, so that they can't contact GitHub when they fail.
+
+### EXT-0035: octocrab records request URLs
+
+```yaml
+id: EXT-0035
+module: github_client
+claim: "octocrab, built with the `tracing` feature, opens a span `HTTP` with target `octocrab` and level debug for every request, with the complete URL, including host and path, in the field `http.url`. hyper-util logs the address it connects to at level debug"
+status: verified
+source: octocrab 0.54.9 crate source, src/lib.rs (build); hyper-util 0.1.21 crate source, src/client/legacy/connect/http.rs, src/client/legacy/pool.rs; also run against wiremock with a debug subscriber
+version: "octocrab 0.54.9 with hyper-util 0.1.21"
+checked: 2027-01-01
+```
+
+We build octocrab with `tracing`. A subscriber at level info or higher, which is the default of the API and the CLI, doesn't get these.

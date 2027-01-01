@@ -6,7 +6,16 @@ points that construct them. It adds no trait and no error type.
 
 Terms are defined in the interface that owns them: `CreationMode`, designated templates and creation
 capabilities in [Fork and Mirror Operations](fork-mirror-operations.md), and `VisibilityPolicyProvider` and
-`GitHubEnvironmentDetector` in [Repository Visibility](repository-visibility.md).
+`GitHubEnvironmentDetector` in [Repository Visibility](repository-visibility.md). In this document:
+
+- **Host**: the base URI of the GitHub API that a client sends its requests to.
+- **Fake**: an HTTP server on `127.0.0.1`, started by a test, that answers as the GitHub API does.
+- **App client**: a client that authenticates as the GitHub App, with a JWT signed with the App's private key.
+- **Installation token**: the token that GitHub gives the App for one organization. An **installation client**
+  authenticates with it.
+- **Backend JWT**: the token that `repo_roller_api` issues to its own callers. GitHub never sees it.
+- **Secret-shaped**: matching one of the shapes that `github_client::span_attributes` recognizes, such as
+  `ghp_` followed by at least 20 letters or digits. Its sanitizer replaces the whole value with `[REDACTED]`.
 
 ## Rules
 
@@ -14,12 +23,15 @@ capabilities in [Fork and Mirror Operations](fork-mirror-operations.md), and `Vi
   `None`, or has no parameter for the host at all.
 - The host is a parameter or a builder call. No environment variable, configuration file, request field
   or command-line option may set it, because whoever sets it receives GitHub tokens.
-- A call chain uses one host: every client built for it gets the same value.
+- A call chain uses one host: every client built for it gets the same value. The exception is
+  `RepositoryCleanup::new`, which takes a client that may have any host and builds its installation clients
+  for the default one. The cleanup binaries are safe, because they get that client from `create_app_client`,
+  which always uses the default host.
 - The value is a base URI with a scheme, such as `http://127.0.0.1:8080`. A path in it is kept. Without a
   scheme it can still be a valid URI, so it isn't rejected, but every request fails before it is sent
   (`EXT-0029`).
-- The value is never logged or recorded in a span without
-  `github_client::span_attributes::sanitize_span_attribute_value`.
+- Our code never logs the value or records it in a span, except for the places in
+  [Where the Host Is Recorded](#where-the-host-is-recorded).
 
 ## Signatures
 
@@ -45,7 +57,8 @@ pub async fn create_app_client(app_id: u64, private_key: &str) -> Result<Octocra
 
 - The installation client that octocrab derives from this client, and its token request, use the same
   host (`EXT-0029`).
-- An `#[instrument]` on it skips `private_key` and sanitizes `base_url`.
+- An `#[instrument]` on it skips `private_key` and sanitizes `base_url`, in the same form as
+  `create_octocrab_client`.
 - Clients for an installation token come from the existing `create_github_client(token, base_url)` and
   `create_octocrab_client(token, base_url)`. `create_token_client(token)` doesn't change.
 
@@ -63,6 +76,8 @@ so that a child test module can check the second one:
 /// `/repos/{owner}/{repo}/labels`, followed by `/{name}` when `name` is given.
 fn label_path(owner: &str, repo: &str, name: Option<&str>) -> String;
 ```
+
+It inserts all three values as they are, without percent-encoding, as today.
 
 A test can't make `create_label` send the update: `_post` returns a 422 as `Ok` (`EXT-0032`), so the
 branch that sends it isn't reached. That is a defect of today's code and outside this change.
@@ -170,8 +185,9 @@ impl RepositoryCleanup {
 ```
 
 - `with_app_credentials` builds the App client itself and keeps the host in `api_base_url`, so the App
-  client and the installation clients can't point at different hosts. It fails if the key or the URI is
-  invalid.
+  client and the installation clients can't point at different hosts. If the key or the URI is invalid, it
+  returns the error of `create_app_client_with_base_url`, which the caller can get with
+  `downcast_ref::<github_client::Error>()`.
 - All three places that build an installation client use the kept host: the cleanup by filter,
   `cleanup_misnamed_repositories` and `delete_repository`.
 - `new` sets `api_base_url` to `None`, so its installation clients use `https://api.github.com`, whatever
@@ -179,6 +195,22 @@ impl RepositoryCleanup {
   The binaries keep using `new`.
 - A deletion answered with a status other than 2xx is an error (`EXT-0032`), so the repository isn't in
   the returned list, and the run continues with the next repository.
+
+## Where the Host Is Recorded
+
+| Place | Form |
+|---|---|
+| Span field `base_url` of `create_octocrab_client` and `create_github_client`, as today | `Some("<sanitized>")` or `None` |
+| Span field `base_url` of `create_app_client_with_base_url` | The same |
+| `Debug` of `GitHubAuthService` | The same |
+
+- Sanitized means passed through `sanitize_span_attribute_value`. A host that isn't secret-shaped stays
+  readable, up to 128 characters.
+- No other function of ours records it: not in the `repository_creation` span or another span, and not in a
+  log line. A function that gets the host as a parameter has no `#[instrument]`, unless it is in the table.
+- octocrab records the complete URL of each request in a span of its own, `HTTP`, at level `debug`
+  (`EXT-0035`). That happens today too, and our sanitizer doesn't see it. The default levels of the API and
+  the CLI leave it out. Therefore the host must not contain a secret.
 
 ## Where Tokens Go
 
@@ -231,6 +263,12 @@ No test may send a request to the real GitHub, not even a test that fails.
   the test's requests, with its test credentials, would go to `https://api.github.com`. A mistake in a later
   change can do the same, and the fake server can't prevent it. The tests need loopback only, so run them
   that way too after changing how a client is built.
+- **Spans and logs** are captured with a `tracing_subscriber` layer that is set for the test's thread with
+  `set_default`, in a single-threaded runtime. It stores the target, the fields and the message of every span
+  and event at every level, including fields recorded later. The test looks only at targets of this
+  workspace's crates, because other crates record the address (`EXT-0035`). To use a secret-shaped host and
+  still reach only the fake, put the secret in the path: `http://127.0.0.1:{port}/ghp_` followed by 24 times
+  `a`, with the fake's endpoints under that path. The answers of the fake don't contain it.
 - **The RSA key** is the test key already in `crates/github_client/src/lib_tests.rs`, or one generated while
   the test runs. Never commit a new private key.
 
@@ -238,12 +276,42 @@ The mutation score for `test_cleanup` counts all of `crates/test_cleanup/src/lib
 that this change doesn't touch.
 
 These notes call the missing override a known gap and have to be updated: the module documentation of
-`observability.rs` and `lib_span_tests.rs`, and the comments in `lib_tests.rs`, all in `repo_roller_core`.
+`observability.rs` and `lib_span_tests.rs`, and the comments in `lib_tests.rs`, all in `repo_roller_core`, and
+the module documentation of `repository_already_exists_tests.rs` in `integration_tests`.
 What they say about Git URLs stays true.
 
 ## Fake Server Endpoints
 
-Creating a fork through `POST /api/v1/repositories`, with an organization that has no templates:
+### Creation Fixture
+
+The assertions about creation start from these values:
+
+- Organization `demo-org`, new repository `some-repo`, source `upstream-org/some-repo`, metadata repository
+  `.reporoller`, and no template in the request.
+- `Standard` uses the `Empty` content strategy.
+- App id 12345 and the RSA key from [Test Rules](#test-rules).
+- `global/defaults.toml` enables the three capabilities and allows the source owner; all are off by default:
+
+```toml
+[creation_capabilities]
+fork_enabled = { value = true, override_allowed = true }
+source_history_mirror_enabled = { value = true, override_allowed = true }
+source_only_mirror_enabled = { value = true, override_allowed = true }
+allowed_source_owners = { value = ["upstream-org"], override_allowed = true }
+```
+
+- `global/standard-labels.toml` has one label:
+
+```toml
+[bug]
+color = "d73a4a"
+description = "Something isn't working"
+```
+
+### Requests
+
+Creating a fork through `POST /api/v1/repositories`, with an organization that has no templates. `{org}` and
+`{name}` are the organization and the new repository:
 
 | Request | Answer | Used for |
 |---|---|---|
@@ -252,36 +320,30 @@ Creating a fork through `POST /api/v1/repositories`, with an organization that h
 | `GET /search/repositories` | 200, no items | Designated template |
 | `GET /repos/{org}/.reporoller` | 200, full repository object | Metadata repository |
 | `GET /repos/{org}/.reporoller/contents/global/defaults.toml` | 200, base64 content | Configuration |
-| `GET /repos/{org}/.reporoller/contents/global/standard-labels.toml` | 200 or 404 | Labels |
+| `GET /repos/{org}/.reporoller/contents/global/standard-labels.toml` | 200, base64 content | Labels |
 | `GET /repos/{org}/.reporoller/contents/global/webhooks.toml` | 404 | Webhooks |
 | `GET /repos/{org}/{name}` | 404; 200 if the target exists | Existence check |
 | `POST /repos/{source}/{name}/forks` | 202, `full_name`, `name`, `node_id`, `private` | Creation |
 | `POST /repos/{org}/{name}/labels` | 201 | Once per configured label |
 | `GET /orgs/{org}` | 200, `default_repository_branch` | Default branch in the result |
 
-`defaults.toml` has to enable the capability and allow the source owner; both are off by default:
-
-```toml
-[creation_capabilities]
-fork_enabled = { value = true, override_allowed = true }
-allowed_source_owners = { value = ["upstream-org"], override_allowed = true }
-```
-
 `Standard` and `Mirror` send `POST /orgs/{org}/repos` instead of the fork request, and ask
-`GET /orgs/{org}` before it. `Mirror` needs its own capability, `source_history_mirror_enabled` or
-`source_only_mirror_enabled`.
+`GET /orgs/{org}` before it.
 
 - The token request is a `POST`. A check that nothing was changed has to leave it out.
 - If the configuration can't be read, core falls back to defaults and continues. A `Standard` test must
   check that the fake received the request for `defaults.toml`; the result alone doesn't prove it.
 - The cleanup lists `GET /orgs/{org}/repos?per_page=100&page={n}` until a page is empty. The fake has to
-  answer the page after the last one with `[]`. It requests a new token for each deletion.
+  answer the page after the last one with 200 and `[]`. It requests a new token for each deletion, which is
+  `DELETE /repos/{org}/{name}`. The fake answers a successful one with 204.
 
 ## Demo
 
 `bash scripts/demo/create-repository.sh` runs a test in `repo_roller_api`, which is a binary crate, so the
 test lives in the crate. The test serves `routes::create_router` on `127.0.0.1` with a free port, with
-`AppState::new(..).with_github_api_base_url(..)` pointing at the fake, and sends:
+`AppState::new(..).with_github_api_base_url(..)` pointing at the fake, and sends the request below. It is a test
+run that serves the real router, not the `repo_roller_api` binary: nothing outside the code may set the host,
+so the binary can't be pointed at a fake.
 
 ```json
 {
@@ -293,7 +355,9 @@ test lives in the crate. The test serves `routes::create_router` on `127.0.0.1` 
 
 - `name` must equal `source.name`. Leave out `contentStrategy`; `template` isn't needed.
 - The answer is 201.
-- The route needs a backend JWT, signed with the state's JWT secret and checked without calling GitHub.
+- The route needs the header `Authorization: Bearer <backend JWT>`. The test makes the JWT with
+  `generate_backend_jwt("demo-user", secret)`, where `secret` is the state's JWT secret of at least 32 bytes.
+  It is checked without calling GitHub.
   The organization membership check doesn't apply to this route. The rate limiter needs the JWT's
   principal only.
 - `AppState::new` has an empty token cache, and `with_mock_installation_token` isn't used, so the real

@@ -37,6 +37,7 @@ RepoRoller operates as a GitHub App that creates and configures repositories bas
 - Azure service principal credential theft
 - Session hijacking for web interfaces
 - Token interception during transmission
+- Redirecting GitHub API requests, with the tokens they carry, to another host through a deployment setting or a request
 
 **Impact**: Full system compromise, unauthorized repository access, data exfiltration, malicious repository creation
 
@@ -47,6 +48,7 @@ RepoRoller operates as a GitHub App that creates and configures repositories bas
 - TLS encryption for all network communications
 - Secure token storage practices and rotation policies
 - Multi-factor authentication requirements where applicable
+- The GitHub API host can be changed only in code, never through the environment, a configuration file, a request or a command-line option (GHO-003). Our code records it only after sanitizing (GHO-016). See [GitHub Host Override](../interfaces/github-host-override.md)
 
 #### T1.2: Authorization Bypass
 
