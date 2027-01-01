@@ -336,3 +336,71 @@ status: assumed
 ```
 
 GitHub's page for this endpoint says nothing about it either way; the only basis is an observation noted in `integration_scenarios.rs`. If the lag is longer than the orphan cleanup test retries, that test fails although the cleanup works. If there is no lag, the retries are never used and nothing else changes.
+
+### EXT-0029: How octocrab applies a base URI
+
+```yaml
+id: EXT-0029
+module: github_client
+claim: "octocrab sends a request with a relative path to the host of `base_uri`, keeping a path in `base_uri`, and a request with an absolute URL to the host in that URL; without `base_uri` the host is https://api.github.com. A client from `installation_and_token` shares the App client's transport and requests its token with a relative path, so both use the same host. `base_uri` returns an error for a value that isn't a valid URI"
+status: verified
+source: octocrab 0.54.9 crate source, src/service/middleware/base_uri.rs, src/lib.rs (OctocrabBuilder::base_uri, prepare_config, InstallationRequestBuilder::build, request_installation_auth_token); relative path, absolute URL and invalid value also run against wiremock
+version: "octocrab 0.54.9"
+checked: 2027-01-01
+```
+
+### EXT-0030: Where octocrab sends Authorization
+
+```yaml
+id: EXT-0030
+module: github_client
+claim: "A client with a personal token adds Authorization only if the request has a relative path or goes to the host of `base_uri` or `upload_uri` (default uploads.github.com). A client with App or installation authentication adds it only if the request has a relative path or an absolute URL for api.github.com, whatever `base_uri` is"
+status: verified
+source: octocrab 0.54.9 crate source, src/service/middleware/auth_header.rs, src/lib.rs (execute)
+version: "octocrab 0.54.9"
+checked: 2027-01-01
+```
+
+A test that passes an absolute `https://api.github.com` URL to an App client with another base URI would send the App's JWT to GitHub.
+
+### EXT-0031: Authorization after a redirect
+
+```yaml
+id: EXT-0031
+module: github_client
+claim: "octocrab, built with `follow-redirect`, follows up to 20 redirects with the standard policy of tower-http. Authorization is removed from the request that goes to another origin, but not from the stored headers, so if that origin redirects to a URL of its own, the next request there carries Authorization again"
+status: verified
+source: octocrab 0.54.9 crate source, src/lib.rs (build); tower-http 0.6.11 crate source, src/follow_redirect/mod.rs, src/follow_redirect/policy/filter_credentials.rs, src/follow_redirect/policy/limited.rs; both cases also run with octocrab against two wiremock servers
+version: "octocrab 0.54.9 with tower-http 0.6.11"
+checked: 2027-01-01
+```
+
+This affects every client today, with or without a host override. It matters only if the configured GitHub host redirects to a host that isn't trusted.
+
+### EXT-0032: When octocrab treats a status as an error
+
+```yaml
+id: EXT-0032
+module: github_client
+claim: "`repos(..).delete()` and the methods `get`, `post`, `put`, `patch` and `delete` return an error for every final status that isn't 2xx. The methods with an underscore, such as `_post` and `_patch`, return the response as `Ok` whatever its status is"
+status: verified
+source: octocrab 0.54.9 crate source, src/lib.rs (map_github_error, HTTP methods), src/api/repos.rs (delete); delete with 204, 403 and 500 and `_post` with 422 also run against wiremock
+version: "octocrab 0.54.9"
+checked: 2027-01-01
+```
+
+`create_label` uses `_post` and `_patch`, so it reports success when GitHub refuses a label. That is existing behaviour, which the host override doesn't change.
+
+### EXT-0033: octocrab repeats failed requests
+
+```yaml
+id: EXT-0033
+module: github_client
+claim: "By default, with the `retry` feature, octocrab repeats a request at once, at most three times, after a 5xx or 429 status or a transport error, for every method. It doesn't repeat a request after any other 4xx status"
+status: verified
+source: octocrab 0.54.9 crate source, src/lib.rs (DefaultOctocrabBuilderConfig), src/service/middleware/retry.rs; a DELETE answered with 500 was sent four times to wiremock, one answered with 403 once
+version: "octocrab 0.54.9"
+checked: 2027-01-01
+```
+
+A test that counts requests has to refuse them with a status such as 403.

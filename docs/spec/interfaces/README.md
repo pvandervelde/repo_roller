@@ -31,6 +31,7 @@ Interface specifications serve as:
 - [**GitHub Integration**](github-interfaces.md) - GitHub API boundaries
 - [**GitHub Repository Search**](github-repository-search.md) - Repository search operations (Task 1.0)
 - [**GitHub Directory Listing**](github-directory-listing.md) - Directory contents listing (Task 2.0)
+- [**GitHub Host Override**](github-host-override.md) - Choosing the GitHub API host in code, for tests against a fake server
 - [**Authentication Services**](authentication-interfaces.md) - Auth and authorization interfaces
 - [**External Systems Overview**](external-systems.md) - High-level system boundaries
 

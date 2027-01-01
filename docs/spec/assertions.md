@@ -545,6 +545,63 @@ This document defines testable assertions about RepoRoller's behavior. These ass
 - **Then**: The request fails with `409 AmbiguousTemplateDesignation`
 - **And**: Given an unknown `repositoryType` query value instead, the request fails with `400`
 
+### GitHub Host Override
+
+See [GitHub Host Override](interfaces/github-host-override.md).
+
+**Assertion GHO-001: Creation Uses Only the Given Host**
+
+- **Given**: A fake GitHub server, and every client of the creation workflow built for its URL
+- **When**: A fork is created with `create_repository_with_api_base_url` and the real `GitHubAuthService`
+- **Then**: The creation succeeds without network access or GitHub credentials
+- **And**: The fake server received the token, configuration, existence check, fork and label requests
+
+**Assertion GHO-002: The Default Host Is Unchanged**
+
+- **Given**: No host override
+- **When**: A GitHub App client, a token client, an authentication service or an `AppState` is created
+- **Then**: Its requests go to `https://api.github.com`
+- **And**: The API and the CLI need no new setting
+
+**Assertion GHO-003: The Host Cannot Be Set From Outside the Code**
+
+- **Given**: A deployed API or CLI
+- **When**: An environment variable, configuration file, request field or command-line option names another GitHub host
+- **Then**: No GitHub request goes to that host
+- **And**: A creation request with an unknown field for the host is rejected
+
+**Assertion GHO-004: An Existing Target Is Never Changed**
+
+- **Given**: The target repository exists, and the request is otherwise valid
+- **When**: `create_repository_with_api_base_url` runs in `Standard`, `Fork`, `Mirror` with history or `Mirror` without history mode
+- **Then**: The result is `RepositoryError::AlreadyExists`
+- **And**: Apart from the request for the installation token, the fake server received only `GET` requests
+
+**Assertion GHO-005: Creation Follows the Existence Check**
+
+- **Given**: The target repository doesn't exist
+- **When**: `create_repository_with_api_base_url` runs in each of the four modes
+- **Then**: The fake server received the creation request after the existence check
+- **And**: `Fork` completes; in the other modes the fake server refuses the creation request, because the steps after it need a Git server
+
+**Assertion GHO-006: Cleanup Uses One Host**
+
+- **Given**: A `RepositoryCleanup` created with `with_app_credentials` and a host
+- **When**: A cleanup runs
+- **Then**: The installation token, listing and deletion requests all go to that host
+
+**Assertion GHO-007: Cleanup Deletes Only Selected Repositories**
+
+- **Given**: An organization listing of more than one page, with selected and unselected repositories on each page
+- **When**: A cleanup runs with `OlderThan`, `PullRequest` or `Named`
+- **Then**: The server received one delete request for each selected repository, and none for any other
+
+**Assertion GHO-008: A Failed Deletion Is Not Reported**
+
+- **Given**: Two selected repositories, and a server that refuses to delete the first
+- **When**: A cleanup runs
+- **Then**: The result names only the second repository
+
 ## Behavioral Invariants
 
 ### System-Wide Invariants
