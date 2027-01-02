@@ -15,6 +15,9 @@ name: PR Pipeline
 #
 #   every job above --> ci-result  (the single check to require for merging)
 #
+# Why every base branch is accepted: stacked pull requests have another pull
+# request's branch as their base, not master, and need ci-result as well.
+#
 # Why nothing waits for security-scans: a reviewer should see the build and test
 # results even while a vulnerable dependency is being fixed. ci-result still
 # fails, so such a pull request can't pass. The cost is that dependencies are
@@ -45,8 +48,6 @@ name: PR Pipeline
 
 on:
   pull_request:
-    branches:
-      - master
   workflow_dispatch:
 
 concurrency:
@@ -175,6 +176,10 @@ jobs:
   calculate-version:
     name: Calculate version
     runs-on: ubuntu-latest
+    # git-cliff reads commits and pull requests from the GitHub API.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -248,6 +253,8 @@ jobs:
 
       - name: Generate Changelog Section
         id: generate_changelog
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           NEXT_VERSION="${{ steps.calc_version.outputs.NEXT_VERSION }}"
           git-cliff --tag "${NEXT_VERSION}" --unreleased --strip all > release_notes.md
@@ -802,14 +809,6 @@ jobs:
           echo "🧪 Running full integration test suite..."
           cargo test --package integration_tests -- --nocapture --test-threads=1
 
-      - name: Upload test report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: integration-test-report
-          path: integration-test-report.md
-          retention-days: 30
-
       - name: Upload test logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -839,15 +838,6 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
-            const fs = require('fs');
-
-            let reportContent = '';
-            try {
-              reportContent = fs.readFileSync('integration-test-report.md', 'utf8');
-            } catch (error) {
-              reportContent = '❌ Integration test report not generated - tests may have failed to start.';
-            }
-
             const success = '${{ job.status }}' === 'success';
             const statusEmoji = success ? '✅' : '❌';
             const statusText = success ? 'PASSED' : 'FAILED';
@@ -858,15 +848,6 @@ jobs:
             **Workflow**: \`${{ github.workflow }}\`
             **Run ID**: [\`${{ github.run_id }}\`](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
             **Commit**: \`${{ github.sha }}\`
-
-            <details>
-            <summary>📊 Detailed Test Report</summary>
-
-            \`\`\`
-            ${reportContent}
-            \`\`\`
-
-            </details>
 
             ${success ?
               '🎉 All integration tests passed! The changes are ready for review.' :
