@@ -325,3 +325,14 @@ source: https://github.com/renovatebot/renovate/tree/45.60.5/lib/modules/manager
 version: "Renovate 45.60.5"
 checked: 2027-01-01
 ```
+
+### EXT-0028: A new repository can be missing from the organization listing
+
+```yaml
+id: EXT-0028
+module: test_cleanup
+claim: "GitHub's list of an organization's repositories can leave out a repository for some seconds after it was created, although a direct request for that repository already succeeds"
+status: assumed
+```
+
+GitHub's page for this endpoint says nothing about it either way; the only basis is an observation noted in `integration_scenarios.rs`. If the lag is longer than the orphan cleanup test retries, that test fails although the cleanup works. If there is no lag, the retries are never used and nothing else changes.
