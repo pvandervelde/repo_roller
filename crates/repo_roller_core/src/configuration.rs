@@ -52,7 +52,7 @@
 
 use crate::errors::{GitHubError, RepoRollerError, RepoRollerResult, SystemError};
 use crate::{ActionsManager, LabelManager, RulesetManager, WebhookManager};
-use github_client::{GitHubClient, RepositoryClient};
+use github_client::RepositoryClient;
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
 
@@ -141,6 +141,7 @@ pub(crate) async fn resolve_organization_configuration(
     template_name: &str,
     metadata_repository_name: &str,
     designation: Option<config_manager::TemplateDesignation>,
+    github_api_base_url: Option<&str>,
 ) -> RepoRollerResult<(config_manager::MergedConfiguration, Option<String>)> {
     use config_manager::{
         ConfigurationContext, GitHubMetadataProvider, MetadataProviderConfig,
@@ -154,17 +155,19 @@ pub(crate) async fn resolve_organization_configuration(
     info!("Metadata repository name: {}", metadata_repository_name);
 
     // Create a separate client for the metadata provider
-    let metadata_client = github_client::create_token_client(installation_token).map_err(|e| {
-        error!("Failed to create metadata provider client: {}", e);
-        RepoRollerError::System(SystemError::Internal {
-            reason: format!("Failed to create metadata provider client: {}", e),
-        })
-    })?;
-    let metadata_repo_client = GitHubClient::new(metadata_client.clone());
+    let metadata_repo_client =
+        github_client::create_github_client(installation_token, github_api_base_url).map_err(
+            |e| {
+                error!("Failed to create metadata provider client: {}", e);
+                RepoRollerError::System(SystemError::Internal {
+                    reason: format!("Failed to create metadata provider client: {}", e),
+                })
+            },
+        )?;
 
     let metadata_provider_config = MetadataProviderConfig::explicit(metadata_repository_name);
     let metadata_provider = Arc::new(GitHubMetadataProvider::new(
-        metadata_repo_client,
+        metadata_repo_client.clone(),
         metadata_provider_config,
     ));
 
@@ -172,9 +175,8 @@ pub(crate) async fn resolve_organization_configuration(
 
     // Create template loader for template configuration resolution
     // Template loader needs Arc<GitHubClient> so create a separate client instance
-    let template_client = GitHubClient::new(metadata_client);
     let template_repo = Arc::new(config_manager::GitHubTemplateRepository::new(Arc::new(
-        template_client,
+        metadata_repo_client,
     )));
     let template_loader = Arc::new(config_manager::TemplateLoader::new(template_repo));
 

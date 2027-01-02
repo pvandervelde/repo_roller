@@ -545,6 +545,181 @@ This document defines testable assertions about RepoRoller's behavior. These ass
 - **Then**: The request fails with `409 AmbiguousTemplateDesignation`
 - **And**: Given an unknown `repositoryType` query value instead, the request fails with `400`
 
+### GitHub Host Override
+
+See [GitHub Host Override](interfaces/github-host-override.md).
+
+**Assertion GHO-001: Creation Uses Only the Given Host**
+
+- **Given**: A fake GitHub server with the [creation fixture](interfaces/github-host-override.md#creation-fixture), and every client of the creation workflow built for its URL
+- **And**: The target repository doesn't exist
+- **When**: A fork is created with `create_repository_with_api_base_url` and the real `GitHubAuthService`
+- **Then**: The creation succeeds without access to an external network and without GitHub credentials, using a test key
+- **And**: The fake server received the token, configuration, existence check and fork requests, and one request for the label `bug`
+
+**Assertion GHO-002: The Default Host Is Unchanged**
+
+- **Given**: No host override
+- **When**: A `GitHubAuthService` or an `AppState` is created with `new`
+- **Then**: The `Debug` output of the service, and of the `auth_service` in the state, shows `api_base_url: None`
+- **And**: `AppState::github_api_base_url` is `None`
+- **And**: No request is sent to check this
+- **Checked by review**: `create_app_client`, `create_token_client` and `create_repository` have nothing to inspect, because octocrab doesn't expose its base URI. The review confirms that `create_app_client` and `create_repository` pass `None`, that `None` never leads to a `base_uri` call, that `create_token_client` is unchanged, and that the API and the CLI need no new setting
+
+**Assertion GHO-003: The Host Cannot Be Set From Outside the Code** `[security]`
+
+- **Given**: The JSON of a valid creation request, with the extra field `"githubApiBaseUrl": "http://127.0.0.1:9"`
+- **When**: It is deserialized as `CreateRepositoryRequest`
+- **Then**: It fails with an error that names the field `githubApiBaseUrl`
+- **Checked by review**: No environment variable, configuration file or command-line option reaches the host. The review confirms that outside tests nothing calls `AppState::with_github_api_base_url` or `RepositoryCleanup::with_app_credentials`, that only the former calls `GitHubAuthService::with_api_base_url`, and that the API and the CLI read no new setting
+
+**Assertion GHO-004: An Existing Target Is Never Changed**
+
+- **Given**: The [creation fixture](interfaces/github-host-override.md#creation-fixture), with a target repository that exists
+- **When**: `create_repository_with_api_base_url` runs in `Standard`, `Fork`, `Mirror` with history or `Mirror` without history mode
+- **Then**: The result is `RepoRollerError::Repository(RepositoryError::AlreadyExists { org, name })` with the requested organization and name
+- **And**: Apart from the request for the installation token, the fake server received only `GET` requests
+- **And**: The fake server would have refused `POST /orgs/{org}/repos` with a 403, and the request needs no template content, so that a failing test can't reach `github.com`
+
+**Assertion GHO-005: Creation Follows the Existence Check**
+
+- **Given**: The [creation fixture](interfaces/github-host-override.md#creation-fixture), with a target repository that doesn't exist
+- **And**: `Standard` uses the `Empty` content strategy, and no template is designated for the mirrors
+- **And**: The fake server answers `POST /orgs/{org}/repos` with a 403, because the steps after it need a Git server
+- **When**: `create_repository_with_api_base_url` runs in each of the four modes
+- **Then**: The fake server received exactly one creation request, after the existence check
+- **And**: The fake server received the request for `global/defaults.toml` before both
+- **And**: `Fork` completes; the other modes fail with `RepoRollerError::GitHub(GitHubError::NetworkError { .. })`
+
+**Assertion GHO-006: Cleanup Uses One Host**
+
+- **Given**: A `RepositoryCleanup` created with `with_app_credentials` and the URL of a fake server
+- **And**: The first page of the listing has `test-repo-roller-old` and `demo-old`, both created at `2020-01-01T00:00:00Z`, and the second page is `[]`
+- **When**: `cleanup_orphaned_repositories(24)`, `cleanup_misnamed_repositories(24)` or `delete_repository("test-repo-roller-old")` runs, each in its own test
+- **Then**: The call succeeds
+- **And**: The fake server received `GET /app/installations`, `POST /app/installations/{id}/access_tokens` and one `DELETE /repos/{org}/{name}`, which it answered with 204. `{name}` is `demo-old` for the misnamed cleanup and `test-repo-roller-old` for the others
+- **And**: For the first two, it received `GET /orgs/{org}/repos` for pages 1 and 2, and no later page
+
+**Assertion GHO-007: Cleanup Deletes Only Selected Repositories**
+
+- **Given**: A fake server with the two pages below, `[]` for page 3, and 204 for every deletion
+- **When**: The method for a `CleanupFilter` runs, each in its own test
+- **Then**: The server received one `DELETE /repos/{org}/{name}` for each repository that the filter selects, and no other `DELETE`
+- **And**: The method returns `Ok` with exactly those names, in the order of the listing
+
+| Page | Name | `created_at` | `OlderThan` | `PullRequest` | `Named` |
+|---|---|---|---|---|---|
+| 1 | `test-repo-roller-pr12-old` | `2020-01-01T00:00:00Z` | Yes | Yes | No |
+| 1 | `test-repo-roller-pr12-new` | `2999-01-01T00:00:00Z` | No | Yes | No |
+| 1 | `test-repo-roller-pr123-old` | `2020-01-01T00:00:00Z` | Yes | No | No |
+| 1 | `template-service` | `2020-01-01T00:00:00Z` | No | No | No |
+| 2 | `e2e-repo-roller-pr12-old` | `2020-01-01T00:00:00Z` | Yes | Yes | Yes |
+| 2 | `e2e-repo-roller-pr123-new` | `2999-01-01T00:00:00Z` | No | No | No |
+| 2 | `e2e-repo-roller-main` | `null` | Yes | No | No |
+| 2 | `my-test-repo-roller-pr12-old` | `2020-01-01T00:00:00Z` | No | No | No |
+
+| Filter | Method | Rule in `should_delete` |
+|---|---|---|
+| `OlderThan { max_age_hours: 24 }` | `cleanup_orphaned_repositories(24)` | Created more than 24 hours ago; no creation time counts as 1970 |
+| `PullRequest(12)` | `cleanup_pr_repositories(12)` | The name contains `-pr12-`, at any age |
+| `Named("e2e-repo-roller-pr12-old")` | `cleanup_named_repository("e2e-repo-roller-pr12-old")` | The name is equal, at any age |
+
+Every rule also requires that the name starts with `test-repo-roller-` or `e2e-repo-roller-`.
+
+**Assertion GHO-008: A Failed Deletion Is Not Reported**
+
+- **Given**: A listing with `test-repo-roller-first` and `test-repo-roller-second`, both created at `2020-01-01T00:00:00Z`
+- **And**: A fake server that answers the deletion of the first with 403 and of the second with 204
+- **When**: `cleanup_orphaned_repositories(24)` runs
+- **Then**: It returns `Ok(vec!["test-repo-roller-second"])`, of type `anyhow::Result<Vec<String>>`
+- **And**: The server received one `DELETE` for each of the two
+
+**Assertion GHO-009: A Cleanup From a Client Keeps the Default Host**
+
+- **Given**: A `GitHubClient` with any host
+- **When**: `RepositoryCleanup::new` is called with it
+- **Then**: The private field `api_base_url` is `None`, read by the child test module
+- **And**: No request is sent to check this
+
+**Assertion GHO-010: Debug Output Protects the Key and the Host**
+
+- **Given**: A `GitHubAuthService` with a private key, and a host set with `with_api_base_url`
+- **When**: It is formatted with `{:?}`
+- **Then**: The output contains `<REDACTED>` and no part of the key
+- **And**: It shows a host such as `http://127.0.0.1:8080` unchanged, and `[REDACTED]` instead of the host `http://127.0.0.1:8080/ghp_aaaaaaaaaaaaaaaaaaaaaaaa`, which is secret-shaped
+
+**Assertion GHO-011: Invalid Input Is Rejected Before Any Request**
+
+Each test uses one invalid value, with all others valid, and runs without a fake server as described in [Test Rules](interfaces/github-host-override.md#test-rules).
+
+| Call | Invalid value | Result |
+|---|---|---|
+| `create_app_client_with_base_url` | Private key | `github_client::Error::AuthError` |
+| `create_app_client_with_base_url` | Host | `github_client::Error::ApiError` |
+| `GitHubAuthService::with_api_base_url` | Host | The call succeeds; `get_installation_token_for_org` returns `AuthError::InvalidCredentials` |
+| `create_repository_with_api_base_url`, with an authentication service that returns a fixed token | Host | `RepoRollerError::System(SystemError::Internal { .. })` |
+| `resolve_organization_configuration` | Host | `RepoRollerError::System(SystemError::Internal { .. })` |
+| `RepositoryCleanup::with_app_credentials` | Private key | An `anyhow::Error` that downcasts to `github_client::Error::AuthError` |
+| `RepositoryCleanup::with_app_credentials` | Host | An `anyhow::Error` that downcasts to `github_client::Error::ApiError` |
+
+**Assertion GHO-012: The API Passes Its Host On**
+
+- **Given**: A fake server with the [creation fixture](interfaces/github-host-override.md#creation-fixture), and a target repository that doesn't exist
+- **And**: A new `AppState` with `with_github_api_base_url` set to the URL of the fake server, and no injected installation token
+- **When**: `POST /api/v1/repositories` is sent with the backend JWT and the body from [Demo](interfaces/github-host-override.md#demo)
+- **Then**: The answer is 201
+- **And**: The fake server received the token, configuration, existence check and fork requests
+- **Checked by review**: No code calls `with_github_api_base_url` on a state that has served a request, or on a clone of one, because clones share the installation token cache
+
+The test behind `scripts/demo/create-repository.sh` covers this.
+
+**Assertion GHO-013: Label Requests Use the Client's Host**
+
+- **Given**: A `GitHubClient` for the URL of a fake server
+- **When**: `create_label` is called for the label `bug`
+- **Then**: The fake server received `POST /repos/{owner}/{repo}/labels`
+- **And**: The path of the update, `label_path(owner, repo, Some(name))`, is `/repos/{owner}/{repo}/labels/{name}`, without a host. The name isn't encoded: `good first issue` keeps its spaces
+- **Checked by review**: The update sends its `PATCH` to that path; no answer of a server makes `create_label` send it today
+
+**Assertion GHO-014: A Path in the Host Is Kept**
+
+- **Given**: A fake server with the [creation fixture](interfaces/github-host-override.md#creation-fixture), whose endpoints are all under `/api/v3`, and a target repository that doesn't exist
+- **And**: The host `http://127.0.0.1:{port}/api/v3`
+- **When**: A fork is created as in GHO-001, or `cleanup_orphaned_repositories(24)` runs as in GHO-006, each in its own test
+- **Then**: The call succeeds
+- **And**: The fake server received the requests named in that assertion, each with `/api/v3` before its path, and no request outside `/api/v3`
+
+**Assertion GHO-015: A Host Without a Scheme Sends Nothing**
+
+- **Given**: The host `127.0.0.1:{port}`, the address of a fake server without `http://`
+- **When**: It is given to `create_app_client_with_base_url`, `create_octocrab_client` and `GitHubAuthService::with_api_base_url`
+- **Then**: All three accept it
+- **And**: `GET /app/installations` with the first client and `GET /orgs/demo-org` with the second return an error, and `get_installation_token_for_org("demo-org")` of the service returns `AuthError::GitHubError`
+- **And**: The fake server received no request
+
+**Assertion GHO-016: The Host Is Recorded Only After Sanitizing** `[security]`
+
+- **Given**: A secret-shaped host, and the spans and log lines of this workspace's crates, captured as described in [Test Rules](interfaces/github-host-override.md#test-rules)
+- **When**: One of the calls in the table runs, each in its own test
+- **Then**: No span field, log field or log message contains the secret-shaped part of the host
+- **And**: The result in the table holds
+
+| Call | Result |
+|---|---|
+| `create_app_client_with_base_url`, `create_octocrab_client`, `create_github_client`; no request is sent | The span of each has the field `base_url` with the value `Some("[REDACTED]")`. No field contains the private key or the token |
+| A fork through the API, as in GHO-012, with the fake's endpoints under the path of the host | 201. The `repository_creation` span has no field for the host |
+| `cleanup_orphaned_repositories(24)`, `cleanup_misnamed_repositories(24)` and `delete_repository`, as in GHO-006, with the fake's endpoints under the path of the host | Each succeeds |
+| The calls of GHO-011 with an invalid host, with the host `not a url ghp_aaaaaaaaaaaaaaaaaaaaaaaa` | The result in GHO-011 |
+
+- **Checked by review**: The paths that these tests don't run, such as the other handlers, the middleware, the membership check, and the branches for a failed request. The review confirms that no `#[instrument]`, span or log macro there has the host as a field or in its message, and that the only places that record it are those in [Where the Host Is Recorded](interfaces/github-host-override.md#where-the-host-is-recorded)
+
+**Assertion GHO-017: The Providers and the Workflow Use the Same Host**
+
+- **Given**: A caller of `create_repository_with_api_base_url`
+- **When**: It builds `metadata_provider`, `auth_service`, `visibility_policy_provider` and `environment_detector`
+- **Then**: Each of them uses the same host as `github_api_base_url`
+- **Checked by review**: The function can't check this. The review confirms that its only production caller, apart from `create_repository`, is the API handler `handlers::create_repository`, that the handler builds all four and the argument from one `AppState`, and that the host in that state is `None` in production
+
 ## Behavioral Invariants
 
 ### System-Wide Invariants

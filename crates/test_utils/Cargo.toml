@@ -27,6 +27,13 @@ anyhow.workspace = true
 # Async runtime
 tokio.workspace = true
 
+# Fake GitHub API and span capture (#383)
+base64.workspace = true
+rustls = { version = "=0.23.46", default-features = false, features = ["aws-lc-rs"] }
+serde_json.workspace = true
+tracing-subscriber.workspace = true
+wiremock.workspace = true
+
 [dev-dependencies]
 # Serial test execution for environment variable tests
 serial_test.workspace = true

@@ -5,16 +5,13 @@
 //! [`crate::observability::SPAN_AUTHENTICATION`] nested directly beneath it
 //! as the first phase-boundary child span.
 //!
-//! ## Scope note (see `observability.rs`'s "Known spec gaps" section)
+//! ## Scope note
 //!
-//! Only the authentication-phase boundary is exercised here.
-//! `configuration::resolve_organization_configuration` (backing
-//! `SPAN_CONFIGURATION_RESOLUTION`) builds its own `GitHubClient` from the
-//! raw installation token with no base-URL override, so driving
-//! `create_repository` past authentication in a unit test would require
-//! real network access to `api.github.com`. That is out of scope for a
-//! deterministic RED/GREEN test loop; see `observability.rs` for the full
-//! testability finding and recommendation.
+//! Only the authentication-phase boundary is exercised here, with an
+//! authentication service that fails. `github_host_tests.rs` runs
+//! `create_repository_with_api_base_url` past authentication against a fake
+//! GitHub API. Git clone and push URLs still point at `https://github.com`, so
+//! no test covers a phase that needs a Git server.
 //!
 //! Uses a minimal, self-contained `tracing_subscriber::Layer` (`SpanRecorder`)
 //! rather than a real OpenTelemetry exporter -- this file tests the

@@ -4,7 +4,9 @@
 
 use crate::{AuthError, AuthResult, UserAuthenticationService};
 use async_trait::async_trait;
-use github_client::{create_app_client, GitHubClient};
+use github_client::{
+    create_app_client_with_base_url, span_attributes::sanitize_span_attribute_value, GitHubClient,
+};
 use secrecy::{ExposeSecret, SecretString};
 
 /// GitHub App authentication service
@@ -29,11 +31,14 @@ use secrecy::{ExposeSecret, SecretString};
 /// # Ok(())
 /// # }
 /// ```
+#[derive(Clone)]
 pub struct GitHubAuthService {
     app_id: u64,
     /// PEM-encoded private key.  Wrapped in `SecretString` so that the value is
     /// zeroed on drop and cannot be printed via `Display` or `Debug`.
     private_key: SecretString,
+    /// Host of the token requests; `None` is https://api.github.com.
+    api_base_url: Option<String>,
 }
 
 impl GitHubAuthService {
@@ -49,7 +54,15 @@ impl GitHubAuthService {
         Self {
             app_id,
             private_key: SecretString::from(private_key.into()),
+            api_base_url: None,
         }
+    }
+
+    /// Request installation tokens from `api_base_url`.
+    #[must_use]
+    pub fn with_api_base_url(mut self, api_base_url: impl Into<String>) -> Self {
+        self.api_base_url = Some(api_base_url.into());
+        self
     }
 }
 
@@ -57,9 +70,13 @@ impl GitHubAuthService {
 impl UserAuthenticationService for GitHubAuthService {
     async fn get_installation_token_for_org(&self, org_name: &str) -> AuthResult<String> {
         // Create app client using stored credentials
-        let app_client = create_app_client(self.app_id, self.private_key.expose_secret())
-            .await
-            .map_err(|_e| AuthError::InvalidCredentials)?;
+        let app_client = create_app_client_with_base_url(
+            self.app_id,
+            self.private_key.expose_secret(),
+            self.api_base_url.as_deref(),
+        )
+        .await
+        .map_err(|_e| AuthError::InvalidCredentials)?;
 
         let client = GitHubClient::new(app_client);
 
@@ -83,6 +100,17 @@ impl std::fmt::Debug for GitHubAuthService {
         f.debug_struct("GitHubAuthService")
             .field("app_id", &self.app_id)
             .field("private_key", &"<REDACTED>")
+            .field(
+                "api_base_url",
+                &self
+                    .api_base_url
+                    .as_deref()
+                    .map(sanitize_span_attribute_value),
+            )
             .finish()
     }
 }
+
+#[cfg(test)]
+#[path = "github_auth_service_tests.rs"]
+mod tests;

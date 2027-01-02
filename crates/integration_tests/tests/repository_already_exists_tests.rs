@@ -1,38 +1,21 @@
 //! Integration-level contract tests for task #282 / GitHub issue #282:
 //! "repo-roller must guarantee it never mutates an existing repository".
 //!
-//! # Scope and an important architectural limitation
+//! # Scope
 //!
-//! The acceptance criteria for #282 call for an end-to-end proof, through
-//! the public `repo_roller_core::create_repository` entry point, that zero
-//! mutation calls occur when the target repository already exists. That
-//! exact proof is NOT achievable in this black-box integration-test crate
-//! under the current architecture:
+//! The end-to-end proof that `create_repository` sends no changing request when
+//! the target exists, for every `CreationMode`, is in
+//! `crates/repo_roller_core/src/github_host_tests.rs`. It runs the real
+//! workflow against a fake GitHub API with
+//! `create_repository_with_api_base_url`. Git clone and push URLs still point
+//! at `https://github.com`.
 //!
-//! - `repo_roller_core::create_repository` always authenticates via
-//!   `auth_handler::GitHubAuthService`, which calls the REAL GitHub App JWT
-//!   endpoints with no base-URL override.
-//! - Even if authentication is mocked, `repo_roller_core::setup_github_clients`
-//!   always builds its `installation_repo_client` via
-//!   `github_client::create_token_client`, which has no `base_uri` override
-//!   seam either (unlike `github_client::create_octocrab_client`, which
-//!   does, but is not what `setup_github_clients` calls).
-//!
-//! As a result, `repo_roller_core::create_repository_inner`'s actual call
-//! site for the new existence-check gate cannot be pointed at a
-//! `wiremock::MockServer` from this crate without either live GitHub
-//! credentials or a production-code dependency-injection change -- neither
-//! of which is in scope for the Tester role. This is documented as a
-//! spec/architecture gap in the Tester's report for task #282.
-//!
-//! What IS fully testable here, network-free, is the `github_client`-level
-//! contract the gate and the race-condition corollary are built on:
-//! `RepositoryClient::get_repository` and `create_org_repository`'s new
-//! `Error::AlreadyExists` detection. These tests exercise exactly those
-//! building blocks through the real `GitHubClient` against
-//! `integration_tests::GitHubMockServer`, including a structural
-//! "zero mutation calls" proof via wiremock's `.expect(0)` assertion on the
-//! repository-creation endpoint.
+//! The tests here cover the `github_client`-level contract the gate and the
+//! race-condition corollary are built on: `RepositoryClient::get_repository`
+//! and `create_org_repository`'s `Error::AlreadyExists` detection. They run the
+//! real `GitHubClient` against `integration_tests::GitHubMockServer`,
+//! including a structural "zero mutation calls" proof via wiremock's
+//! `.expect(0)` assertion on the repository-creation endpoint.
 
 use github_client::{GitHubClient, RepositoryClient, RepositoryCreatePayload};
 use integration_tests::mock_github::GitHubMockServer;

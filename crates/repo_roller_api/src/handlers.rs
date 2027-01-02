@@ -268,7 +268,7 @@ pub async fn create_repository(
     state.repository_creation_metrics.increment_active_tasks();
     let creation_started_at = std::time::Instant::now();
 
-    let result = repo_roller_core::create_repository(
+    let result = repo_roller_core::create_repository_with_api_base_url(
         domain_request,
         metadata_provider.as_ref(),
         &auth_service,
@@ -276,6 +276,7 @@ pub async fn create_repository(
         visibility_policy_provider,
         environment_detector,
         event_context,
+        state.github_api_base_url.as_deref(),
     )
     .await;
 

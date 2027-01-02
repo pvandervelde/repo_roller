@@ -1,7 +1,11 @@
 //! Test utilities for integration and E2E tests.
 //!
 //! This crate provides shared utilities for managing test repositories,
-//! including naming conventions and cleanup functionality.
+//! including naming conventions and cleanup functionality, and a fake GitHub
+//! API for tests that run without network access.
+
+pub mod capture;
+pub mod fake_github;
 
 use anyhow::Result;
 use chrono::Utc;

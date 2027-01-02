@@ -105,7 +105,7 @@
 //! All operations return [`RepoRollerResult<T>`] which provides structured error
 //! information with domain-specific error types.
 
-use github_client::{GitHubClient, RepositoryClient, RepositoryCreatePayload};
+use github_client::{RepositoryClient, RepositoryCreatePayload};
 use temp_dir::TempDir;
 use tracing::{debug, error, info, warn, Instrument};
 
@@ -350,6 +350,11 @@ mod tests;
 #[path = "lib_span_tests.rs"]
 mod span_tests;
 
+// Tests that run the real workflow against a fake GitHub API (#383).
+#[cfg(test)]
+#[path = "github_host_tests.rs"]
+mod github_host_tests;
+
 // Property-based tests for `validate_fork_target_name_matches_source`
 // (CRITICAL finding remediation on top of task #282). See
 // fork_target_name_proptests.rs module docs for scope.
@@ -391,6 +396,7 @@ struct CreationClients {
 async fn setup_github_clients(
     auth_service: &dyn auth_handler::UserAuthenticationService,
     owner: &str,
+    github_api_base_url: Option<&str>,
 ) -> RepoRollerResult<CreationClients> {
     let installation_token = auth_service
         .get_installation_token_for_org(owner)
@@ -403,14 +409,16 @@ async fn setup_github_clients(
         })?;
 
     let installation_client =
-        github_client::create_token_client(&installation_token).map_err(|e| {
-            error!("Failed to create installation token client: {}", e);
-            RepoRollerError::System(SystemError::Internal {
-                reason: format!("Failed to create installation token client: {}", e),
-            })
-        })?;
+        github_client::create_github_client(&installation_token, github_api_base_url).map_err(
+            |e| {
+                error!("Failed to create installation token client: {}", e);
+                RepoRollerError::System(SystemError::Internal {
+                    reason: format!("Failed to create installation token client: {}", e),
+                })
+            },
+        )?;
     let installation_repo_client: std::sync::Arc<dyn RepositoryClient> =
-        std::sync::Arc::new(GitHubClient::new(installation_client));
+        std::sync::Arc::new(installation_client);
 
     let template_fetcher = template_engine::GitHubTemplateFetcher::new();
 
@@ -447,6 +455,7 @@ async fn load_creation_config(
     request: &RepositoryCreationRequest,
     metadata_provider: &dyn config_manager::MetadataRepositoryProvider,
     metadata_repository_name: &str,
+    github_api_base_url: Option<&str>,
 ) -> RepoRollerResult<(
     config_manager::MergedConfiguration,
     Option<config_manager::TemplateConfig>,
@@ -468,6 +477,7 @@ async fn load_creation_config(
             template_name_for_config,
             metadata_repository_name,
             designation,
+            github_api_base_url,
         )
         .await?;
 
@@ -1370,6 +1380,40 @@ pub async fn create_repository(
     environment_detector: std::sync::Arc<dyn visibility::GitHubEnvironmentDetector>,
     event_context: event_publisher::EventNotificationContext,
 ) -> RepoRollerResult<RepositoryCreationResult> {
+    create_repository_with_api_base_url(
+        request,
+        metadata_provider,
+        auth_service,
+        metadata_repository_name,
+        visibility_policy_provider,
+        environment_detector,
+        event_context,
+        None,
+    )
+    .await
+}
+
+/// [`create_repository`] against the GitHub API at `github_api_base_url`, or
+/// against https://api.github.com when `None`.
+///
+/// `metadata_provider`, `auth_service`, `visibility_policy_provider` and
+/// `environment_detector` bring their own clients: build them for the same host.
+/// Git clone and push URLs don't change with the host.
+///
+/// # Errors
+///
+/// As [`create_repository`]; an invalid host gives `SystemError::Internal`.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_repository_with_api_base_url(
+    request: RepositoryCreationRequest,
+    metadata_provider: &dyn config_manager::MetadataRepositoryProvider,
+    auth_service: &dyn auth_handler::UserAuthenticationService,
+    metadata_repository_name: &str,
+    visibility_policy_provider: std::sync::Arc<dyn visibility::VisibilityPolicyProvider>,
+    environment_detector: std::sync::Arc<dyn visibility::GitHubEnvironmentDetector>,
+    event_context: event_publisher::EventNotificationContext,
+    github_api_base_url: Option<&str>,
+) -> RepoRollerResult<RepositoryCreationResult> {
     let business_context = observability::business_context_attributes(
         request.owner.as_ref(),
         request.template.as_ref().map(|t| t.as_ref()),
@@ -1385,6 +1429,7 @@ pub async fn create_repository(
         visibility_policy_provider,
         environment_detector,
         event_context,
+        github_api_base_url,
     )
     .instrument(top_level_span)
     .await
@@ -1477,11 +1522,12 @@ async fn ensure_repository_does_not_exist(
 
 /// The actual repository-creation orchestration, run inside the
 /// [`observability::SPAN_REPOSITORY_CREATION`] span opened by
-/// [`create_repository`]. Each phase-boundary call below is wrapped in its
+/// [`create_repository_with_api_base_url`]. Each phase-boundary call below is wrapped in its
 /// own child span using the canonical names from [`observability`], so a
 /// `create_repository` request produces one trace with correctly nested
 /// child spans for authentication, configuration resolution, template
 /// processing, and GitHub repository creation.
+#[allow(clippy::too_many_arguments)]
 async fn create_repository_inner(
     request: RepositoryCreationRequest,
     metadata_provider: &dyn config_manager::MetadataRepositoryProvider,
@@ -1490,6 +1536,7 @@ async fn create_repository_inner(
     visibility_policy_provider: std::sync::Arc<dyn visibility::VisibilityPolicyProvider>,
     environment_detector: std::sync::Arc<dyn visibility::GitHubEnvironmentDetector>,
     event_context: event_publisher::EventNotificationContext,
+    github_api_base_url: Option<&str>,
 ) -> RepoRollerResult<RepositoryCreationResult> {
     info!(
         "Starting repository creation: name='{}', owner='{}', template={:?}, strategy={:?}",
@@ -1497,7 +1544,7 @@ async fn create_repository_inner(
     );
 
     // Steps 1–2: Authenticate and create GitHub clients.
-    let clients = setup_github_clients(auth_service, request.owner.as_ref())
+    let clients = setup_github_clients(auth_service, request.owner.as_ref(), github_api_base_url)
         .instrument(tracing::info_span!(observability::SPAN_AUTHENTICATION))
         .await?;
 
@@ -1507,6 +1554,7 @@ async fn create_repository_inner(
         &request,
         metadata_provider,
         metadata_repository_name,
+        github_api_base_url,
     )
     .instrument(tracing::info_span!(
         observability::SPAN_CONFIGURATION_RESOLUTION

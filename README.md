@@ -72,6 +72,14 @@ Renovate raises the version in one pull request. To raise it by hand, change `ru
 
 [AGENTS.md](./AGENTS.md) describes the other tools and checks.
 
+### Demo without GitHub
+
+```bash
+bash scripts/demo/create-repository.sh
+```
+
+This runs a test that creates a fork through the HTTP API against a fake GitHub server. It needs Rust, but no credentials and no manual steps. It does not start the `repo_roller_api` binary.
+
 ## License
 
 Apache-2.0 - See [LICENSE](LICENSE) for details
