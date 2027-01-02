@@ -1,6 +1,6 @@
 # RepoRoller REST API (crate)
 
-[![Rust](https://img.shields.io/badge/rust-1.90%2B-orange.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/rust-1.101.0-orange.svg)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../../LICENSE)
 
 This crate implements the Axum-based HTTP server that exposes the RepoRoller REST API.
@@ -55,7 +55,7 @@ The RepoRoller REST API provides a comprehensive HTTP interface for automated Gi
 
 ### Prerequisites
 
-- Rust 1.90 or later
+- Rust 1.101.0, which rustup takes from `rust-toolchain.toml`
 - GitHub App with installation token
 - Access to organization metadata repository
 
@@ -1183,7 +1183,7 @@ Prevents long-running requests from blocking resources.
 
 ```dockerfile
 # Stage 1: Build Rust application
-FROM rust:1.90 AS builder
+FROM rust:1.101.0 AS builder
 # ... build process ...
 
 # Stage 2: Minimal runtime image
